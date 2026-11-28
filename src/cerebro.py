@@ -197,7 +197,12 @@ def _preguntar_gemini(mensaje, usuario, contexto=None, texto_directo=None):
     clave = os.environ.get("GEMINI_API_KEY")
     if not clave:
         raise WebError("Falta GEMINI_API_KEY.")
-    modelo = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    # Modelo por defecto: gemini-3.5-flash-lite. Los modelos 2.5 se retiran
+    # el 1 de diciembre de 2026 y sus peticiones se redirigen a Gemini 3.8
+    # Flash, que cuesta 2-5 veces más; Flash-Lite mantiene el precio de
+    # hoy (0.30/2.50 por millón de tokens). Para el modelo más capaz,
+    # pon GEMINI_MODEL=gemini-3.8-flash en el .env.
+    modelo = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}"
            f":generateContent?key={clave}")
     # Gemini no acepta "system" dentro de contents: el sistema va aparte

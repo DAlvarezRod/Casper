@@ -118,6 +118,20 @@ def test_gemini_sin_clave_devuelve_none(monkeypatch):
     assert cerebro.responder("hola", {}, USUARIO) is None
 
 
+def test_gemini_modelo_por_defecto_es_flash_lite(monkeypatch):
+    # Sin GEMINI_MODEL en el entorno, el modelo debe ser 3.5-flash-lite:
+    # los 2.5 se retiran el 1 dic 2026 y su redirección cuesta 2-5 veces más.
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "clave-falsa")
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+
+    def _post(url, payload, headers=None, timeout=60):
+        assert "gemini-3.5-flash-lite" in url
+        return {"candidates": [{"content": {"parts": [{"text": "Hola."}]}}]}
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    assert cerebro.responder("hola", {}, USUARIO) == "Hola."
+
+
 def test_prompt_permite_crear_texto():
     assert "poema" in cerebro._prompt_sistema(USUARIO)
     assert "dominio público" in cerebro._prompt_sistema(USUARIO)

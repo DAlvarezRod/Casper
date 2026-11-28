@@ -404,14 +404,80 @@ def test_cmd_resumen(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(main.psutil, "sensors_battery",
                         lambda: SimpleNamespace(percent=80, power_plugged=False))
+    # Fase 8: el informe trae clima y dólar (falsos aquí, sin internet).
+    monkeypatch.setattr(main, "cmd_clima",
+                        lambda ciudad: "Bogotá, Colombia: 16°C, nublado, humedad 70%, viento 5 km/h")
+    monkeypatch.setattr(main, "cmd_dolar", lambda: "1 USD = 4.000 COP")
     main.cmd_tarea("estudiar redes")
     main.cmd_nota("recordatorio")
+    main.cmd_recordar("llamar al banco en 60 minutos")
     resumen = main.cmd_resumen()
     assert "Buenos días" in resumen
     assert "1 tarea(s) pendiente(s)" in resumen
     assert "1 nota(s)" in resumen
     assert "80%" in resumen
     assert "estudiar redes" in resumen
+    assert "16°C" in resumen
+    assert "1 USD = 4.000 COP" in resumen
+    assert "1 recordatorio(s) pendiente(s)" in resumen
+
+
+def test_cmd_resumen_sin_internet(monkeypatch, tmp_path):
+    # Fase 8: sin internet el informe sale igual, solo sin clima ni dólar.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(main.psutil, "sensors_battery", lambda: None)
+    def _boom(*a):
+        raise Exception("sin internet")
+    monkeypatch.setattr(main, "cmd_clima", _boom)
+    monkeypatch.setattr(main, "cmd_dolar", _boom)
+    resumen = main.cmd_resumen()
+    assert "Buenos días" in resumen
+    assert "Clima" not in resumen
+    assert "Dólar" not in resumen
+
+
+def test_modo_briefing_guarda_informe(monkeypatch, tmp_path, capsys):
+    # Fase 8: "python src/main.py --briefing" genera el informe, lo
+    # guarda en briefing.txt y sale sin abrir el bucle interactivo.
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["main.py", "--briefing"])
+    monkeypatch.setattr(main.psutil, "sensors_battery", lambda: None)
+    monkeypatch.setattr(main, "cmd_clima", lambda ciudad: "Bogotá: 16°C, nublado")
+    monkeypatch.setattr(main, "cmd_dolar", lambda: "1 USD = 4.000 COP")
+    def _nunca_pedir_entrada(prompt):
+        raise AssertionError("el modo --briefing no debe pedir entrada")
+    monkeypatch.setattr("builtins.input", _nunca_pedir_entrada)
+    main.main()
+    guardado = (tmp_path / "briefing.txt").read_text(encoding="utf-8")
+    assert "Buenos días" in guardado
+    assert "16°C" in guardado
+    assert "Buenos días" in capsys.readouterr().out
+
+
+def test_informe_pendiente_se_muestra_una_vez(monkeypatch, tmp_path, capsys):
+    # Fase 8: al arrancar, el informe de hoy se muestra una sola vez.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "briefing.txt").write_text("Buenos días. Hoy es lunes.", encoding="utf-8")
+    main._mostrar_informe_pendiente()
+    salida = capsys.readouterr().out
+    assert "Tu informe de esta mañana" in salida
+    assert "Buenos días. Hoy es lunes." in salida
+    assert not (tmp_path / "briefing.txt").exists()
+    main._mostrar_informe_pendiente()
+    assert capsys.readouterr().out == ""
+
+
+def test_informe_viejo_no_se_muestra(monkeypatch, tmp_path, capsys):
+    # Fase 8: un informe de ayer está caducado: se borra sin mostrar.
+    import time
+    monkeypatch.chdir(tmp_path)
+    ruta = tmp_path / "briefing.txt"
+    ruta.write_text("Buenos días. Ayer.", encoding="utf-8")
+    ayer = time.time() - 86400
+    os.utime(ruta, (ayer, ayer))
+    main._mostrar_informe_pendiente()
+    assert capsys.readouterr().out == ""
+    assert not ruta.exists()
 
 
 def test_cmd_wikipedia_ok(monkeypatch):

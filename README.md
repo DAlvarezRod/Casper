@@ -89,6 +89,11 @@ la velocidad?"). Si el cerebro no está disponible, Casper contesta como antes.
 2. Copia `.env.example` a `.env` y pon `CASPER_LLM=gemini` y tu
    `GEMINI_API_KEY`.
 
+El modelo por defecto es `gemini-3.5-flash-lite`: los modelos 2.5 se
+retiran el 1 de diciembre de 2026 y sus peticiones se redirigen a Gemini
+3.8 Flash, que cuesta 2-5 veces más. Para el modelo más capaz, pon
+`GEMINI_MODEL=gemini-3.8-flash` en el `.env`.
+
 El modelo NO puede usar: apagar, reiniciar, bloquear, decir, voz, escuchar
 ni salir. Las acciones destructivas y el control de voz los inicia solo
 el humano. Las claves viven en variables de entorno o en `.env`, nunca en
@@ -123,6 +128,34 @@ Casper recuerda en dos niveles, ambos en SQLite (`casper.db`, ignorado por Git):
 Nada se guarda solo: Casper no adivina qué es importante ni extrae datos
 de la conversación sin que se lo pidas. La memoria duradera es una
 decisión del usuario, no un efecto secundario.
+
+## Fase 8 — Proactividad
+
+Casper ya no solo responde cuando le hablan: cada mañana prepara el
+informe solo y te lo muestra cuando lo abres.
+
+- **Informe enriquecido:** `resumen` ahora trae, además de la fecha, las
+  tareas y las notas, el clima de Bogotá, el precio del dólar y los
+  recordatorios pendientes. Sin internet, esas líneas se omiten: un
+  informe incompleto es mejor que ningún informe.
+- **Modo de una sola vez:** `python src/main.py --briefing` genera el
+  informe, lo imprime, lo guarda en `briefing.txt` y sale sin abrir el
+  bucle interactivo. Está hecho para que lo lance el Programador de
+  tareas de Windows cada mañana.
+- **Al abrir Casper:** si existe el informe de hoy, lo muestra una sola
+  vez y lo borra. Un informe de otro día está caducado y se borra sin
+  mostrar.
+
+**Programar el informe (Windows, una sola vez):**
+
+1. Abre el Programador de tareas → Crear tarea básica.
+2. Desencadenador: Diariamente, 6:00 AM.
+3. Acción: Iniciar un programa.
+   - Programa: `C:\Proyectos\Casper\.venv\Scripts\python.exe`
+   - Argumentos: `src\main.py --briefing`
+   - Iniciar en: `C:\Proyectos\Casper`
+4. Listo: cada mañana el informe queda en `briefing.txt` y Casper te lo
+   muestra al abrirlo.
 
 ## Cómo correr las pruebas
 

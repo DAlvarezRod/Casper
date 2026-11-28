@@ -7,6 +7,7 @@ import random
 import re
 import string
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -506,6 +507,27 @@ def cmd_resumen():
         f"Tienes {len(pendientes)} tarea(s) pendiente(s).",
         f"Tienes {len(notas)} nota(s) guardada(s).",
     ]
+    # Fase 8: el informe también trae el clima de Bogotá, el dólar y los
+    # recordatorios pendientes. Si no hay internet, esas líneas se omiten:
+    # un informe incompleto es mejor que ningún informe. El clima y el
+    # dólar devuelven el error como texto en vez de lanzar una excepción,
+    # así que solo se incluye la línea cuando el resultado tiene pinta de
+    # ser real (temperatura en °C, "1 USD = ...").
+    try:
+        clima = cmd_clima("bogota")
+        if "°C" in clima:
+            lineas.append(f"Clima en Bogotá: {clima}")
+    except Exception:
+        pass
+    try:
+        dolar = cmd_dolar()
+        if dolar.startswith("1 USD"):
+            lineas.append(f"Dólar: {dolar}")
+    except Exception:
+        pass
+    recs = _cargar_json(RECORDATORIOS_PATH, [])
+    if recs:
+        lineas.append(f"Tienes {len(recs)} recordatorio(s) pendiente(s).")
     bat = psutil.sensors_battery()
     if bat is not None:
         estado = "cargando" if bat.power_plugged else "descargando"
@@ -796,7 +818,12 @@ def _programar_recordatorio(rec):
     demora = rec["timestamp"] - time.time()
     if demora <= 0:
         return False
-    threading.Timer(demora, lambda: _disparar_recordatorio(rec["id"])).start()
+    # Hilo demonio: si Casper se cierra antes de que suene, el proceso no
+    # se queda colgado esperando el temporizador. Al volver a abrirlo,
+    # _reprogramar_recordatorios anuncia el recordatorio como perdido.
+    temporizador = threading.Timer(demora, lambda: _disparar_recordatorio(rec["id"]))
+    temporizador.daemon = True
+    temporizador.start()
     return True
 
 
@@ -866,6 +893,26 @@ def cmd_cancelar_recordatorio(numero):
         return "Uso: cancelar recordatorio <número>. Míralos con 'ver recordatorios'."
     _guardar_json(RECORDATORIOS_PATH, recs)
     return f"Recordatorio cancelado: {borrado['texto']}"
+
+
+BRIEFING_PATH = "briefing.txt"
+
+
+def _mostrar_informe_pendiente():
+    # Fase 8: si el informe matutino de hoy existe (lo escribió el modo
+    # --briefing a las 6 AM), lo muestra una sola vez y lo borra. Un
+    # informe de otro día está caducado: se borra sin mostrar.
+    if not os.path.exists(BRIEFING_PATH):
+        return
+    try:
+        fecha_archivo = datetime.fromtimestamp(os.path.getmtime(BRIEFING_PATH)).date()
+        if fecha_archivo == datetime.now().date():
+            with open(BRIEFING_PATH, encoding="utf-8") as f:
+                print("Tu informe de esta mañana:")
+                print(f.read())
+        os.remove(BRIEFING_PATH)
+    except OSError:
+        pass
 
 
 # Tabla de sitios conocidos: nombre corto -> URL.
@@ -1155,8 +1202,22 @@ EJECUTORES_LLM = {
 
 
 def main():
+    if "--briefing" in sys.argv:
+        # Fase 8, modo de una sola vez: genera el informe matutino, lo
+        # imprime, lo guarda en briefing.txt y sale. Lo lanza el
+        # Programador de tareas de Windows cada mañana a las 6 AM, sin
+        # necesidad de abrir Casper.
+        _reprogramar_recordatorios()
+        informe = cmd_resumen()
+        print(informe)
+        with open(BRIEFING_PATH, "w", encoding="utf-8") as f:
+            f.write(informe)
+        return
     print("Casper iniciado.")
-    # Al arrancar: reprograma recordatorios pendientes y avisa de los vencidos.
+    # Al arrancar: muestra el informe de esta mañana (si lo escribió el
+    # modo --briefing), reprograma los recordatorios pendientes y avisa
+    # de los vencidos.
+    _mostrar_informe_pendiente()
     _reprogramar_recordatorios()
     print("Escribe 'salir' para terminar.")
 
