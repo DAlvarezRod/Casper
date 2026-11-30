@@ -1,0 +1,44 @@
+"""Aislamiento de las pruebas: ningún test depende del entorno real.
+
+Por qué existe este archivo: `src/main.py` carga el `.env` al
+importarse (`load_dotenv()`), y pytest importa TODOS los archivos de
+pruebas antes de ejecutar el primero. Sin este aislamiento, un `.env`
+real con `CASPER_LLM=gemini` y una `GEMINI_API_KEY` válida cambia lo
+que hacen las pruebas: el cerebro llama a la API de verdad y 12
+pruebas fallan aunque el código esté bien (las de Ollama esperan el
+proveedor por defecto, y las del dispatcher esperan que el cerebro
+no esté disponible). Las pruebas deben pasar igual con o sin `.env`,
+con o sin Ollama corriendo, y sin tocar la red: cada prueba que
+necesita una respuesta falsa pone su propio `post_json`.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import pytest
+
+import cerebro
+from web import WebError
+
+
+# Variables que cambian el comportamiento del cerebro o del modelo.
+# Se borran antes de cada prueba; la prueba que necesita una en
+# concreto la pone ella misma con monkeypatch.setenv (como hacen
+# las pruebas de Gemini), que tiene prioridad sobre este fixture.
+_VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL",
+                 "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG")
+
+
+def _sin_red(*args, **kwargs):
+    # Si una prueba llega aquí sin haber puesto su propio post_json,
+    # es que esperaba que el cerebro no estuviera disponible: sin red
+    # es lo mismo que con Ollama caído o sin clave.
+    raise WebError("sin conexión (pruebas sin red)")
+
+
+@pytest.fixture(autouse=True)
+def _entorno_limpio(monkeypatch):
+    for var in _VARS_CEREBRO:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(cerebro, "post_json", _sin_red)
