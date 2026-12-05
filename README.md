@@ -157,6 +157,20 @@ informe solo y te lo muestra cuando lo abres.
 4. Listo: cada mañana el informe queda en `briefing.txt` y Casper te lo
    muestra al abrirlo.
 
+## Fase 13 — Cuentas conectadas
+
+Casper lee tu Gmail, tu Google Calendar, tus archivos de Google Drive y
+tus repos de GitHub, y controla Spotify ("¿qué tengo mañana?", "pon mi
+lista de estudio", "mándale un correo a Sara diciendo que sí").
+
+- Primero solo lectura: enviar un correo, crear un evento o cambiar una
+  lista de Spotify **siempre** te pregunta antes (`si` / `no`).
+- Cada servicio se conecta una vez: `src\main.py --conectar gmail`
+  (pasos en [docs/conectar-cuentas.md](docs/conectar-cuentas.md)).
+- Los tokens viven en `credenciales/`, fuera de git.
+- Añadir otra app: [docs/nueva-app.md](docs/nueva-app.md).
+- WhatsApp no está: no hay API oficial para cuentas personales.
+
 ## Cómo correr las pruebas
 
 ```bash

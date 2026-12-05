@@ -32,6 +32,7 @@ from voz import escuchar, hablar
 from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
+import conectores
 import memoria
 
 try:
@@ -1284,9 +1285,29 @@ EJECUTORES_LLM = {
     "clima": lambda ciudad: cmd_clima(ciudad),
     "convertir": lambda cantidad, origen, destino: cmd_convertir(f"{cantidad} {origen} a {destino}"),
 }
+# Fase 13: Gmail, Calendar, Drive, Spotify y GitHub. Las herramientas que
+# escriben fuera de la máquina reciben pedir_confirmacion: proponen, y la
+# acción corre solo cuando David responde "si" (cmd_si).
+EJECUTORES_LLM.update(conectores.ejecutores(pedir_confirmacion))
 
 
 def main():
+    if "--conectar" in sys.argv:
+        # Fase 13: conectar una cuenta, una sola vez por servicio.
+        # .venv\Scripts\python.exe src\main.py --conectar gmail
+        i = sys.argv.index("--conectar")
+        conector = conectores.buscar(sys.argv[i + 1] if i + 1 < len(sys.argv) else "")
+        if conector is None:
+            print("Uso: --conectar " + " | ".join(c.nombre for c in conectores.CONECTORES))
+            return
+        try:
+            print(conector.conectar())
+        except Exception as e:
+            print(f"No se pudo conectar {conector.titulo}: {e}")
+        return
+    if "--conexiones" in sys.argv:
+        print(conectores.estado())
+        return
     if "--briefing" in sys.argv:
         # Fase 8, modo de una sola vez: genera el informe matutino, lo
         # imprime, lo guarda en briefing.txt y sale. Lo lanza el

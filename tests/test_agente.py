@@ -230,7 +230,9 @@ def test_herramienta_rota_no_se_reintenta_sin_fin_ni_se_inventa(monkeypatch):
 def test_herramientas_excluidas_no_estan_en_el_bucle():
     nombres = {d["name"] for d in agente._HERRAMIENTAS_GEMINI[0]["functionDeclarations"]}
     assert nombres == agente.HERRAMIENTAS_PERMITIDAS
-    assert len(nombres) == 24
+    # Fase 13: las 24 de siempre + exactamente las de los conectores, nada más.
+    import conectores
+    assert len(nombres) == 24 + len(conectores.definiciones())
     assert not nombres & EXCLUIDAS
     assert not {t["function"]["name"] for t in agente._HERRAMIENTAS_OLLAMA} & EXCLUIDAS
 

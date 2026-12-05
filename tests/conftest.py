@@ -20,6 +20,7 @@ import pytest
 
 import cerebro
 import main
+from conectores import base as conectores_base
 from web import WebError
 
 
@@ -28,7 +29,8 @@ from web import WebError
 # concreto la pone ella misma con monkeypatch.setenv (como hacen
 # las pruebas de Gemini), que tiene prioridad sobre este fixture.
 _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_PRO",
-                 "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG")
+                 "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
+                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID")
 
 
 def _sin_red(*args, **kwargs):
@@ -39,10 +41,16 @@ def _sin_red(*args, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _entorno_limpio(monkeypatch):
+def _entorno_limpio(monkeypatch, tmp_path):
     for var in _VARS_CEREBRO:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cerebro, "post_json", _sin_red)
+    # Conectores (Fase 13): ninguna prueba toca las APIs reales ni lee las
+    # credenciales reales de credenciales/; cada prueba tiene las suyas.
+    monkeypatch.setattr(conectores_base, "pedir", _sin_red)
+    monkeypatch.setattr(conectores_base, "RUTA_CREDENCIALES", str(tmp_path / "cuentas.json"))
+    monkeypatch.setitem(main._confirmacion_pendiente, "nombre", None)
+    monkeypatch.setitem(main._confirmacion_pendiente, "funcion", None)
     # El cortocircuito del bucle agente es estado global: sin esto, una
     # prueba que falla por red dejaría el bucle saltado en la siguiente.
     monkeypatch.setitem(main._cortocircuito, "desde", None)

@@ -14,6 +14,7 @@
 import os
 import sys
 
+import conectores
 from web import WebError, post_json
 
 
@@ -91,6 +92,10 @@ DEFINICIONES_HERRAMIENTAS = [
                   "origen": _texto("Código de la moneda origen: usd, cop, eur..."),
                   "destino": _texto("Código de la moneda destino: usd, cop, eur...")}, ["cantidad", "origen", "destino"]),
 ]
+# Fase 13: las herramientas de los conectores (Gmail, Calendar, Drive,
+# Spotify, GitHub) entran al mismo registro. Las de escritura nunca actúan
+# directamente: dejan la acción pendiente de un "si" (conectores/__init__.py).
+DEFINICIONES_HERRAMIENTAS += conectores.definiciones()
 
 
 def _prompt_sistema(usuario, hechos=None):
