@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pytest
 
 import cerebro
+import main
 from web import WebError
 
 
@@ -42,3 +43,6 @@ def _entorno_limpio(monkeypatch):
     for var in _VARS_CEREBRO:
         monkeypatch.delenv(var, raising=False)
     monkeypatch.setattr(cerebro, "post_json", _sin_red)
+    # El cortocircuito del bucle agente es estado global: sin esto, una
+    # prueba que falla por red dejaría el bucle saltado en la siguiente.
+    monkeypatch.setitem(main._cortocircuito, "desde", None)

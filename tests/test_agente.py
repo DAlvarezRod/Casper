@@ -325,3 +325,99 @@ def test_comandos_solo_humanos_no_pasan_por_el_bucle(monkeypatch):
     assert main.process_message("ayuda") != "INTERCEPTADO"
     assert pensados == []
     assert main.process_message("hola") == "INTERCEPTADO"  # lo demás sí razona
+
+
+# --- Cortocircuito: tras un fallo de conexión, 60 s directo al despachador ---
+
+def _reloj_falso(monkeypatch, inicio=1000.0):
+    # Tiempo simulado: avanzar es sumar a ahora[0], sin esperas reales.
+    ahora = [inicio]
+    monkeypatch.setattr(main, "_reloj", lambda: ahora[0])
+    return ahora
+
+
+def _contar_intentos(monkeypatch):
+    # Envuelve agente.pensar para contar cuántas veces se intentó el bucle.
+    intentos = []
+    original = agente.pensar
+    monkeypatch.setattr(agente, "pensar", lambda *a, **k: intentos.append(1) or original(*a, **k))
+    return intentos
+
+
+def test_clasificacion_de_fallos_de_conexion():
+    assert main._es_fallo_de_conexion(WebError("No hay conexión a internet o el servicio no responde."))
+    assert main._es_fallo_de_conexion(WebError("El servicio tardó demasiado en responder."))
+    assert main._es_fallo_de_conexion(WebError("Falta GEMINI_API_KEY."))
+    # La respuesta llegó: no es un problema de conexión.
+    assert not main._es_fallo_de_conexion(WebError("El servicio devolvió un error (HTTP 429). Detalle: ..."))
+    assert not main._es_fallo_de_conexion(WebError("El servicio respondió algo que no entiendo (no era JSON)."))
+    assert not main._es_fallo_de_conexion(RuntimeError("un bug"))
+
+
+def test_sin_red_salta_el_bucle_durante_60_segundos(monkeypatch):
+    _sin_memoria(monkeypatch)
+    ahora = _reloj_falso(monkeypatch)
+    intentos = _contar_intentos(monkeypatch)
+    _guion(monkeypatch, [WebError("No hay conexión a internet o el servicio no responde.")])
+    assert main.process_message("que hora es").startswith("Son las")
+    assert len(intentos) == 1
+    ahora[0] += 30
+    assert main.process_message("que hora es").startswith("Son las")  # igual responde...
+    ahora[0] += 29.9
+    main.process_message("fecha")
+    assert len(intentos) == 1  # ...pero sin volver a intentar el bucle
+    ahora[0] += 0.1  # ya pasaron 60 s
+    main.process_message("fecha")
+    assert len(intentos) == 2
+
+
+def test_timeout_y_falta_de_clave_abren_el_cortocircuito(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    intentos = _contar_intentos(monkeypatch)
+    _guion(monkeypatch, [WebError("El servicio tardó demasiado en responder.")])
+    main.process_message("fecha")
+    main.process_message("fecha")
+    assert len(intentos) == 1
+
+    main._cortocircuito["desde"] = None
+    monkeypatch.delenv("GEMINI_API_KEY")  # CASPER_LLM=gemini sin clave
+    main.process_message("fecha")
+    main.process_message("fecha")
+    assert len(intentos) == 2
+
+
+def test_un_intento_que_funciona_resetea_el_cortocircuito(monkeypatch):
+    _sin_memoria(monkeypatch)
+    ahora = _reloj_falso(monkeypatch)
+    intentos = _contar_intentos(monkeypatch)
+    _guion(monkeypatch, [WebError("No hay conexión a internet o el servicio no responde."),
+                         _texto("Volví."), WebError("No hay conexión a internet o el servicio no responde.")])
+    main.process_message("hola")
+    assert main._cortocircuito["desde"] == 1000.0
+    ahora[0] += 61
+    assert main.process_message("hola") == "Volví."
+    assert main._cortocircuito["desde"] is None  # cerrado de nuevo
+    # Cerrado: el siguiente mensaje vuelve a intentar el bucle sin esperar.
+    ahora[0] += 1
+    main.process_message("fecha")
+    assert len(intentos) == 3
+    assert main._cortocircuito["desde"] == 1062.0  # el nuevo fallo lo reabre
+
+
+def test_429_y_errores_que_no_son_de_red_no_abren_el_cortocircuito(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    intentos = _contar_intentos(monkeypatch)
+    _guion(monkeypatch, [WebError("El servicio devolvió un error (HTTP 429). Detalle: PerMinute")])
+    main.process_message("fecha")
+    main.process_message("fecha")
+    assert len(intentos) == 2
+    assert main._cortocircuito["desde"] is None
+
+    def _roto(*a, **k):
+        raise RuntimeError("un bug")
+
+    monkeypatch.setattr(agente, "pensar", _roto)
+    assert main.process_message("fecha").startswith("Hoy es")
+    assert main._cortocircuito["desde"] is None

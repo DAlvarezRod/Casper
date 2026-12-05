@@ -1117,20 +1117,43 @@ def _es_solo_despachador(message):
     return handler in SOLO_DESPACHADOR
 
 
+# Cortocircuito del bucle: sin red, cada intento tarda 2-4 s en fallar y
+# todos los mensajes se volvían lentos. Tras un fallo de CONEXIÓN el bucle
+# se salta durante AGENTE_PAUSA segundos y responde directo el despachador.
+AGENTE_PAUSA = 60
+_reloj = time.monotonic  # las pruebas lo reemplazan: tiempo simulado, sin esperas
+_cortocircuito = {"desde": None}  # _reloj() del último fallo de conexión, o None
+
+
+def _es_fallo_de_conexion(error):
+    # Sin red, timeout o sin clave: el modelo no es alcanzable. Una respuesta
+    # HTTP (429, 500...) o un JSON raro sí llegaron: no abren el cortocircuito.
+    texto = str(error)
+    return isinstance(error, WebError) and "HTTP" not in texto and "JSON" not in texto
+
+
+def _agente_en_pausa():
+    desde = _cortocircuito["desde"]
+    return desde is not None and _reloj() - desde < AGENTE_PAUSA
+
+
 def process_message(message):
     # Fase 12: Casper razona primero. El bucle agente (agente.py) recibe el
     # mensaje; si no puede correr o falla (sin clave, sin internet, 429,
     # timeout, lo que sea), responde el despachador de siempre, en silencio.
     message = FRASES.get(message, message)
-    if not _es_solo_despachador(message):
+    if not _es_solo_despachador(message) and not _agente_en_pausa():
         try:
             contexto = {
                 "historial": memoria.obtener_historial(8),
                 "hechos": [texto for _, texto in memoria.listar_hechos()],
             }
             respuesta = agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto)
-        except Exception:
+            _cortocircuito["desde"] = None  # el modelo respondió: cerrado de nuevo
+        except Exception as e:
             respuesta = None
+            if _es_fallo_de_conexion(e):
+                _cortocircuito["desde"] = _reloj()
         if respuesta:
             return respuesta
     return _despachar(message)
