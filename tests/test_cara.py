@@ -120,3 +120,80 @@ def test_icono_del_tray():
     img = cara.crear_icono(64)
     assert img.size == (64, 64)
     assert img.getpixel((0, 0))[3] == 0  # esquina transparente
+
+
+# --- Pulido visual: matemática pura, sin ventanas ---
+
+def test_suavizar_acelera_y_frena():
+    assert cara.suavizar(0) == 0 and cara.suavizar(1) == 1
+    assert cara.suavizar(0.5) == 0.5
+    assert cara.suavizar(-3) == 0 and cara.suavizar(7) == 1  # se recorta
+    # Nunca lineal: arranca y termina más lento que una recta.
+    assert cara.suavizar(0.1) < 0.1
+    assert cara.suavizar(0.9) > 0.9
+    valores = [cara.suavizar(i / 20) for i in range(21)]
+    assert valores == sorted(valores)  # monótona
+
+
+def test_respiracion_de_tres_segundos():
+    assert cara.ESTADOS_ORBE["reposo"]["periodo"] == 3.0
+    assert abs(cara.radio_orbe("reposo", 0.4) - cara.radio_orbe("reposo", 3.4)) < 1e-9
+
+
+def test_transicion_del_orbe_interpola():
+    t = 0.37
+    a, b = cara.radio_orbe("reposo", t), cara.radio_orbe("escuchando", t)
+    assert cara.radio_transicion("reposo", "escuchando", t, 0) == a
+    assert cara.radio_transicion("reposo", "escuchando", t, 1) == b
+    medio = cara.radio_transicion("reposo", "escuchando", t, 0.5)
+    assert min(a, b) <= medio <= max(a, b)
+
+
+def test_parpadeo_con_escala_suave():
+    assert cara.apertura_ojos(1.0) == 1.0
+    assert cara.apertura_ojos(cara.PARPADEO_DURA / 2) < 1e-9  # cerrados a mitad
+    cuarto = cara.apertura_ojos(cara.PARPADEO_DURA / 4)
+    assert 0 < cuarto < 1  # a medio cerrar, no de golpe
+
+
+def test_rectangulo_redondeado():
+    import math
+    import pytest
+    pts = cara.puntos_redondeados(10, 20, 110, 60, 8)
+    xs, ys = pts[0::2], pts[1::2]
+    assert len(pts) == 4 * 9 * 2  # 4 esquinas x (8 tramos + 1) puntos
+    assert (min(xs), max(xs), min(ys), max(ys)) == pytest.approx((10, 110, 20, 60))
+    assert pts[:2] == pytest.approx([102, 20])  # la esquina empieza a r del borde
+    # Todos los puntos de la esquina superior derecha están a r de su centro.
+    for x, y in zip(xs[:9], ys[:9]):
+        assert math.hypot(x - 102, y - 28) == pytest.approx(8)
+    # Un radio enorme se recorta a media altura: queda una píldora.
+    pildora = cara.puntos_redondeados(0, 0, 100, 30, 99)
+    assert pildora[:2] == pytest.approx([85, 0])
+    assert pildora[16:18] == pytest.approx([100, 15])  # el lado es medio círculo
+    # Radio negativo = esquinas a 90°, sin romper.
+    assert cara.puntos_redondeados(0, 0, 10, 10, -5)[:2] == pytest.approx([10, 0])
+
+
+def test_burbujas_a_cada_lado():
+    tu = cara.caja_burbuja("tu", 400, 100, 20, 30)
+    casper_ = cara.caja_burbuja("casper", 400, 100, 20, 30)
+    assert tu[2] == 400 - cara.BURBUJA_MARGEN  # pegada a la derecha
+    assert casper_[0] == cara.BURBUJA_MARGEN    # pegada a la izquierda
+    px, py = cara.BURBUJA_PAD
+    assert tu[2] - tu[0] == 100 + 2 * px and tu[3] - tu[1] == 20 + 2 * py
+    assert tu[1] == casper_[1] == 30
+
+
+def test_burbuja_larga_no_se_sale():
+    ancho = 400
+    for quien in ("tu", "casper"):
+        x1, _, x2, _ = cara.caja_burbuja(quien, ancho, cara.ancho_max_texto(ancho), 200, 0)
+        assert x1 >= cara.BURBUJA_MARGEN and x2 <= ancho - cara.BURBUJA_MARGEN
+        assert x2 - x1 <= ancho * cara.BURBUJA_MAX
+    assert cara.ancho_max_texto(10) == 60  # mínimo legible aunque el chat sea diminuto
+
+
+def test_pildora_de_pestana():
+    assert cara.pildora_pestana(0, 3, 300, 36) == (3, 3, 97, 33)
+    assert cara.pildora_pestana(2, 3, 300, 36) == (203, 3, 297, 33)
