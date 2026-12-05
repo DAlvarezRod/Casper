@@ -26,7 +26,7 @@ from web import WebError
 # Se borran antes de cada prueba; la prueba que necesita una en
 # concreto la pone ella misma con monkeypatch.setenv (como hacen
 # las pruebas de Gemini), que tiene prioridad sobre este fixture.
-_VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL",
+_VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_PRO",
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG")
 
 

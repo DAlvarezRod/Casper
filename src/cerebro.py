@@ -168,50 +168,39 @@ def _a_gemini(d):
             "parameters": _a_mayusculas(d["parametros"])}
 
 
-def _preguntar_ollama(mensaje, usuario, contexto=None, texto_directo=None):
-    # Devuelve (texto, llamada) donde llamada es {"nombre", "argumentos"} o None.
-    # texto_directo: segunda pasada (tras una herramienta). Sin historial ni
-    # herramientas: solo el sistema y ese mensaje, para que el modelo
-    # responda en texto usando el resultado de la herramienta.
+# --- Conexión al modelo: la usan responder() y el bucle agente (agente.py) ---
+
+def modelo_ollama():
+    return os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
+
+
+def llamar_ollama(cuerpo):
     url = os.environ.get("OLLAMA_URL", "http://localhost:11434").rstrip("/") + "/api/chat"
-    modelo = os.environ.get("OLLAMA_MODEL", "qwen2.5:3b")
-    if texto_directo is not None:
-        mensajes = [{"role": "system", "content": _prompt_sistema(usuario)},
-                    {"role": "user", "content": texto_directo}]
-        cuerpo = {"model": modelo, "messages": mensajes, "stream": False}
-    else:
-        cuerpo = {"model": modelo,
-                  "messages": _mensajes(mensaje, usuario, contexto),
-                  "tools": [_a_ollama(d) for d in DEFINICIONES_HERRAMIENTAS],
-                  "stream": False}
-    datos = post_json(url, cuerpo, timeout=120)
-    msg = datos.get("message") or {}
-    llamadas = msg.get("tool_calls") or []
-    if llamadas:
-        fn = llamadas[0].get("function") or {}
-        return None, {"nombre": fn.get("name"), "argumentos": fn.get("arguments") or {}}
-    return msg.get("content") or None, None
+    return post_json(url, cuerpo, timeout=120)
 
 
-def _preguntar_gemini(mensaje, usuario, contexto=None, texto_directo=None):
-    clave = os.environ.get("GEMINI_API_KEY")
-    if not clave:
-        raise WebError("Falta GEMINI_API_KEY.")
+def modelo_gemini():
     # Modelo por defecto: gemini-3.5-flash-lite. Los modelos 2.5 se retiran
     # el 1 de diciembre de 2026 y sus peticiones se redirigen a Gemini 3.8
     # Flash, que cuesta 2-5 veces más; Flash-Lite mantiene el precio de
     # hoy (0.30/2.50 por millón de tokens). Para el modelo más capaz,
     # pon GEMINI_MODEL=gemini-3.8-flash en el .env.
-    modelo = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-    url = (f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}"
+    return os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
+def llamar_gemini(cuerpo, modelo=None):
+    clave = os.environ.get("GEMINI_API_KEY")
+    if not clave:
+        raise WebError("Falta GEMINI_API_KEY.")
+    url = (f"https://generativelanguage.googleapis.com/v1beta/models/{modelo or modelo_gemini()}"
            f":generateContent?key={clave}")
-    # Gemini no acepta "system" dentro de contents: el sistema va aparte
-    # y los turnos usan "user"/"model", siempre alternados.
-    if texto_directo is not None:
-        mensajes = [{"role": "system", "content": _prompt_sistema(usuario)},
-                    {"role": "user", "content": texto_directo}]
-    else:
-        mensajes = _mensajes(mensaje, usuario, contexto)
+    return post_json(url, cuerpo, timeout=60)
+
+
+def a_contents(mensajes):
+    # Mensajes estilo chat -> (sistema, contents) de Gemini. Gemini no acepta
+    # "system" dentro de contents: el sistema va aparte y los turnos usan
+    # "user"/"model", siempre alternados.
     sistema = next((m["content"] for m in mensajes if m["role"] == "system"), "")
     contents = []
     for m in mensajes:
@@ -224,6 +213,40 @@ def _preguntar_gemini(mensaje, usuario, contexto=None, texto_directo=None):
             contents[-1]["parts"][0]["text"] += "\n" + m["content"]
         else:
             contents.append({"role": rol, "parts": [{"text": m["content"]}]})
+    return sistema, contents
+
+
+def _preguntar_ollama(mensaje, usuario, contexto=None, texto_directo=None):
+    # Devuelve (texto, llamada) donde llamada es {"nombre", "argumentos"} o None.
+    # texto_directo: segunda pasada (tras una herramienta). Sin historial ni
+    # herramientas: solo el sistema y ese mensaje, para que el modelo
+    # responda en texto usando el resultado de la herramienta.
+    modelo = modelo_ollama()
+    if texto_directo is not None:
+        mensajes = [{"role": "system", "content": _prompt_sistema(usuario)},
+                    {"role": "user", "content": texto_directo}]
+        cuerpo = {"model": modelo, "messages": mensajes, "stream": False}
+    else:
+        cuerpo = {"model": modelo,
+                  "messages": _mensajes(mensaje, usuario, contexto),
+                  "tools": [_a_ollama(d) for d in DEFINICIONES_HERRAMIENTAS],
+                  "stream": False}
+    datos = llamar_ollama(cuerpo)
+    msg = datos.get("message") or {}
+    llamadas = msg.get("tool_calls") or []
+    if llamadas:
+        fn = llamadas[0].get("function") or {}
+        return None, {"nombre": fn.get("name"), "argumentos": fn.get("arguments") or {}}
+    return msg.get("content") or None, None
+
+
+def _preguntar_gemini(mensaje, usuario, contexto=None, texto_directo=None):
+    if texto_directo is not None:
+        mensajes = [{"role": "system", "content": _prompt_sistema(usuario)},
+                    {"role": "user", "content": texto_directo}]
+    else:
+        mensajes = _mensajes(mensaje, usuario, contexto)
+    sistema, contents = a_contents(mensajes)
     cuerpo = {
         "system_instruction": {"parts": [{"text": sistema}]},
         "contents": contents,
@@ -231,7 +254,7 @@ def _preguntar_gemini(mensaje, usuario, contexto=None, texto_directo=None):
     if texto_directo is None:
         cuerpo["tools"] = [{"functionDeclarations":
                             [_a_gemini(d) for d in DEFINICIONES_HERRAMIENTAS]}]
-    datos = post_json(url, cuerpo, timeout=60)
+    datos = llamar_gemini(cuerpo)
     candidatos = datos.get("candidates") or []
     if not candidatos:
         return None, None

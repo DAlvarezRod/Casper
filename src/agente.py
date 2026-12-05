@@ -1,0 +1,214 @@
+# Bucle agente de Casper (Fase 12): Casper razona ANTES de cada petición.
+#
+# Hasta la Fase 9, un despachador de palabras clave decidía primero y el
+# modelo era el último recurso; por eso "te estoy mejorando" respondía la
+# hora (leía "ahora" como "hora"). Ahora es al revés: pensar() le da el
+# mensaje al modelo, que planifica, usa herramientas y observa resultados,
+# y el despachador (main.py) queda como respaldo offline y determinista.
+#
+# Es una capa ENCIMA de cerebro.py, no un segundo cerebro: usa su conexión
+# (llamar_gemini / llamar_ollama), su prompt, su memoria de conversación y
+# sus mismas 24 herramientas. Las excluidas (apagar, reiniciar, bloquear,
+# decir, voz, escuchar, salir) siguen siendo solo humanas: no están en la
+# lista y, aunque el modelo las pida, nunca se ejecutan.
+#
+# Ciclo: planificar -> actuar -> observar, como máximo MAX_PASOS
+# herramientas por turno. Al agotar el presupuesto, Casper responde con
+# lo que tenga: nunca se queda callado ni entra en bucle.
+import os
+import sys
+
+import cerebro
+
+MAX_PASOS = 5
+# Escalada: si tras 2 herramientas el turno sigue abierto (es un plan de
+# verdad, no una consulta simple), lo que queda corre en el modelo Pro.
+PASOS_ANTES_DE_PRO = 2
+MAX_FALLOS_POR_HERRAMIENTA = 2  # el original + un reintento
+
+# Las mismas herramientas del cerebro, nada más.
+HERRAMIENTAS_PERMITIDAS = frozenset(d["nombre"] for d in cerebro.DEFINICIONES_HERRAMIENTAS)
+
+# Constantes de módulo, construidas una sola vez: el bucle no las rehace en
+# cada paso. Así el prefijo (sistema + herramientas) es idéntico en todo el
+# turno, que es lo que necesita la caché de contexto de Gemini (pendiente).
+_HERRAMIENTAS_GEMINI = [{"functionDeclarations":
+                         [cerebro._a_gemini(d) for d in cerebro.DEFINICIONES_HERRAMIENTAS]}]
+_HERRAMIENTAS_OLLAMA = [cerebro._a_ollama(d) for d in cerebro.DEFINICIONES_HERRAMIENTAS]
+
+REGLAS_AGENTE = (
+    "\n\nCómo trabajas: antes de responder, piensa qué hace falta. Si la petición "
+    "necesita datos o acciones, usa las herramientas, una o varias seguidas: mira el "
+    "resultado de cada una antes de decidir la siguiente. Si es conversación o "
+    "conocimiento general, responde directamente sin herramientas.\n"
+    "Si te piden preparar, organizar o planear algo (un examen, una semana, un "
+    "proyecto), hazlo completo sin pedir confirmación: revisa lo que ya hay (notas, "
+    "tareas), investiga lo que falte (wikipedia), arma el plan y guárdalo con nota o "
+    "tarea. Pregunta solo si falta un dato imprescindible.\n"
+    "Si una herramienta devuelve un texto que empieza por ERROR, puedes intentarlo "
+    "UNA vez más de otra forma; si vuelve a fallar, dilo en tu respuesta. Nunca "
+    "inventes el resultado de una herramienta que no corrió o que falló.\n"
+    "Si usaste varias herramientas, termina diciendo en una frase qué hiciste "
+    "(por ejemplo: «Revisé tus notas, busqué los temas en Wikipedia y guardé el "
+    "plan en tus tareas»)."
+)
+
+AVISO_PRESUPUESTO = ("Se agotó el presupuesto de pasos de herramientas. Responde ahora "
+                     "al usuario con lo que ya tienes y di brevemente qué faltó.")
+
+
+def _debug(texto):
+    # Con CASPER_DEBUG=1 se ve cada paso en la consola (modelo y herramienta).
+    if os.environ.get("CASPER_DEBUG"):
+        print(f"[agente] {texto}", file=sys.stderr)
+
+
+def modelo_para(pasos, env=None):
+    # Regla de escalada, pura y testeable: a partir del tercer paso (ya se
+    # usaron 2 herramientas y no terminó) va Pro, solo si está configurado.
+    env = os.environ if env is None else env
+    pro = env.get("GEMINI_MODEL_PRO")
+    if pasos >= PASOS_ANTES_DE_PRO and pro:
+        return pro
+    return env.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
+class _Gemini:
+    # La conversación de un turno en el formato nativo de Gemini.
+    def __init__(self, sistema, mensajes):
+        _, self.contents = cerebro.a_contents(mensajes)
+        self.sistema = {"parts": [{"text": sistema}]}
+        self.modelos = []  # qué modelo respondió cada paso (para depurar y probar)
+        self.pro_caido = False  # si Pro falla una vez, el resto del turno no lo reintenta
+
+    def preguntar(self, pasos, final):
+        cuerpo = {"system_instruction": self.sistema, "contents": self.contents,
+                  "tools": _HERRAMIENTAS_GEMINI}
+        if final:
+            # Sin quitar las herramientas (el historial ya tiene llamadas):
+            # se le prohíbe llamar más y se le pide cerrar.
+            cuerpo["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
+            self.contents[-1]["parts"].append({"text": AVISO_PRESUPUESTO})
+        base = modelo_para(0)
+        modelo = base if self.pro_caido else modelo_para(pasos)
+        try:
+            datos = cerebro.llamar_gemini(cuerpo, modelo)
+        except cerebro.WebError as e:
+            if modelo == base:
+                raise
+            # Pro falló (sin cuota, sin facturación...): el turno sigue en el base.
+            _debug(f"{modelo} falló ({str(e)[:60]}...); sigo con {base}")
+            self.pro_caido, modelo = True, base
+            datos = cerebro.llamar_gemini(cuerpo, modelo)
+        self.modelos.append(modelo)
+        candidatos = datos.get("candidates") or []
+        contenido = (candidatos[0].get("content") or {}) if candidatos else {}
+        partes = contenido.get("parts") or []
+        llamadas = [(p["functionCall"].get("name"), p["functionCall"].get("args") or {})
+                    for p in partes if p.get("functionCall")]
+        if llamadas:
+            # La respuesta del modelo vuelve TAL CUAL: Gemini 3 valida las
+            # thoughtSignature de cada functionCall en el siguiente paso.
+            self.contents.append({"role": "model", "parts": partes})
+        texto = "".join(p.get("text", "") for p in partes
+                        if p.get("text") and not p.get("thought"))
+        return texto or None, llamadas
+
+    def agregar_resultados(self, resultados):
+        # Una respuesta por llamada, en el mismo orden en que se pidieron.
+        self.contents.append({"role": "user", "parts": [
+            {"functionResponse": {"name": n, "response": {"resultado": r}}}
+            for n, r in resultados]})
+
+
+class _Ollama:
+    def __init__(self, sistema, mensajes):
+        self.mensajes = [{"role": "system", "content": sistema}] + mensajes[1:]
+        self.modelos = []
+
+    def preguntar(self, pasos, final):
+        cuerpo = {"model": cerebro.modelo_ollama(), "messages": self.mensajes, "stream": False}
+        if final:
+            self.mensajes.append({"role": "user", "content": AVISO_PRESUPUESTO})
+        else:
+            cuerpo["tools"] = _HERRAMIENTAS_OLLAMA
+        datos = cerebro.llamar_ollama(cuerpo)
+        self.modelos.append(cuerpo["model"])
+        msg = datos.get("message") or {}
+        llamadas = [((c.get("function") or {}).get("name"),
+                     (c.get("function") or {}).get("arguments") or {})
+                    for c in msg.get("tool_calls") or []]
+        if llamadas:
+            self.mensajes.append({"role": "assistant", "content": msg.get("content") or "",
+                                  "tool_calls": msg.get("tool_calls")})
+        return msg.get("content") or None, llamadas
+
+    def agregar_resultados(self, resultados):
+        for n, r in resultados:
+            self.mensajes.append({"role": "tool", "content": r, "tool_name": n})
+
+
+def _ejecutar(nombre, argumentos, ejecutores, fallos):
+    # Devuelve (resultado, ok). Los fallos vuelven al modelo como texto
+    # "ERROR: ..." para que reintente o lo cuente; jamás se inventa nada.
+    if nombre not in HERRAMIENTAS_PERMITIDAS or nombre not in ejecutores:
+        return f"ERROR: la herramienta «{nombre}» no existe o no está permitida.", False
+    if fallos.get(nombre, 0) >= MAX_FALLOS_POR_HERRAMIENTA:
+        return (f"ERROR: «{nombre}» ya falló {MAX_FALLOS_POR_HERRAMIENTA} veces; "
+                "no se reintenta. Díselo al usuario."), False
+    try:
+        return str(ejecutores[nombre](**argumentos)), True
+    except TypeError:
+        error = f"ERROR: argumentos inválidos para «{nombre}»: {argumentos}"
+    except Exception as e:  # una herramienta rota no tumba el turno
+        error = f"ERROR: «{nombre}» falló: {e}"
+    fallos[nombre] = fallos.get(nombre, 0) + 1
+    return error, False
+
+
+def _lo_que_hice(hecho):
+    # Respuesta de emergencia construida SOLO con resultados reales.
+    lineas = [f"- {n}: {r[:200]}" if ok else f"- {n}: no funcionó ({r[:120]})"
+              for n, r, ok in hecho]
+    return "No alcancé a terminar, pero esto es lo que hice:\n" + "\n".join(lineas)
+
+
+def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
+    # mensaje: ya normalizado. ejecutores: nombre -> función (main.EJECUTORES_LLM).
+    # contexto: {"historial": [(rol, texto)...], "hechos": [texto...]}.
+    # Devuelve el texto de la respuesta, o None si el modelo no dijo nada.
+    # Si el modelo no está disponible ANTES de hacer nada, la excepción sube:
+    # main.process_message la atrapa y responde el despachador.
+    contexto = contexto or {}
+    # El prompt del sistema se arma una sola vez por turno.
+    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or []) + REGLAS_AGENTE
+    mensajes = cerebro._mensajes(mensaje, usuario, contexto)
+    proveedor = os.environ.get("CASPER_LLM", "ollama").lower()
+    conv = _Gemini(sistema, mensajes) if proveedor == "gemini" else _Ollama(sistema, mensajes)
+    hecho, fallos, pasos = [], {}, 0
+    while True:
+        final = pasos >= max_pasos
+        try:
+            texto, llamadas = conv.preguntar(pasos, final)
+        except Exception:
+            if not hecho:
+                raise  # nada hecho todavía: que responda el despachador
+            # Ya se hicieron cosas (quizá se guardó una nota): se cuentan,
+            # no se le pasa el mensaje al despachador para que las repita.
+            return _lo_que_hice(hecho)
+        _debug(f"paso {pasos}: {conv.modelos[-1]} -> "
+               f"{[n for n, _ in llamadas] or 'respuesta final'}")
+        if not llamadas or final:
+            if texto:
+                return texto
+            return _lo_que_hice(hecho) if hecho else None
+        resultados = []
+        for nombre, argumentos in llamadas:
+            if pasos >= max_pasos:
+                resultados.append((nombre, "ERROR: no se ejecutó, se agotó el presupuesto de pasos."))
+                continue
+            pasos += 1
+            resultado, ok = _ejecutar(nombre, argumentos, ejecutores, fallos)
+            hecho.append((nombre, resultado, ok))
+            resultados.append((nombre, resultado))
+        conv.agregar_resultados(resultados)

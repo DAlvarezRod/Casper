@@ -31,6 +31,7 @@ except Exception:
 from voz import escuchar, hablar
 from web import WebError, get_json
 from cerebro import responder as responder_llm
+import agente
 import memoria
 
 try:
@@ -1090,7 +1091,53 @@ FRASES = {
 }
 
 
+# Comandos que el bucle agente NO puede ejecutar (no son de sus 24
+# herramientas). Si el mensaje ES uno de ellos (coincidencia exacta o
+# comando con argumento), va directo al despachador:
+# - solo humanos: salir, apagar/reiniciar/bloquear y su confirmación si/no,
+#   decir, voz, escuchar. El modelo jamás debe interceptarlos: un "si"
+#   respondido por el modelo dejaría colgada la confirmación de un apagado,
+#   y "salir" debe cerrar la CLI, no conversar.
+# - sin herramienta: memoria (recuerda que / que sabes de mi / olvida),
+#   dólar, noticias, captura, dado, moneda, limpiar, ayuda. Si los recibiera
+#   el modelo, solo podría decir que no puede (o peor, fingir que lo hizo).
+SOLO_DESPACHADOR = {
+    cmd_salir, cmd_si, cmd_no, cmd_apagar, cmd_reiniciar, cmd_bloquear,
+    cmd_decir, cmd_voz, cmd_escuchar,
+    cmd_recuerda_hecho, cmd_que_sabes, cmd_olvida,
+    cmd_dolar, cmd_noticias, cmd_captura, cmd_donde_captura,
+    cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda,
+}
+
+
+def _es_solo_despachador(message):
+    # Solo coincidencias exactas o de prefijo: las etapas difusas (tokens,
+    # fuzzy) son justo las que se equivocan y por eso ahora decide el modelo.
+    handler = COMMANDS.get(message) or _extraer_comando_arg(message)[0]
+    return handler in SOLO_DESPACHADOR
+
+
 def process_message(message):
+    # Fase 12: Casper razona primero. El bucle agente (agente.py) recibe el
+    # mensaje; si no puede correr o falla (sin clave, sin internet, 429,
+    # timeout, lo que sea), responde el despachador de siempre, en silencio.
+    message = FRASES.get(message, message)
+    if not _es_solo_despachador(message):
+        try:
+            contexto = {
+                "historial": memoria.obtener_historial(8),
+                "hechos": [texto for _, texto in memoria.listar_hechos()],
+            }
+            respuesta = agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto)
+        except Exception:
+            respuesta = None
+        if respuesta:
+            return respuesta
+    return _despachar(message)
+
+
+def _despachar(message):
+    # El despachador de siempre: respaldo offline y determinista.
     # 0. Reescritura de frases completas (ver FRASES).
     message = FRASES.get(message, message)
     # 1. Coincidencia exacta: la forma mas rapida y segura.
