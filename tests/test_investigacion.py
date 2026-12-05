@@ -150,3 +150,36 @@ def test_investigar_esta_en_el_registro_y_las_reglas_del_bucle():
     # El bucle sabe cuándo investigar y cuándo no.
     assert "usa investigar en vez de adivinar" in agente.REGLAS_AGENTE
     assert "Conocimiento general estable: responde directo" in agente.REGLAS_AGENTE
+
+
+def test_wikipedia_encuentra_el_articulo_aunque_el_titulo_no_sea_exacto(monkeypatch):
+    # Prueba en vivo sin clave: "misión Artemis de la NASA" no es un título
+    # exacto, el resumen fallaba y el modelo reintentaba (20 s). Ahora el
+    # buscador de Wikipedia da el artículo en la MISMA llamada.
+    import json
+    pedidas = []
+
+    class Resp:
+        def __init__(self, datos): self.datos = datos
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return json.dumps(self.datos).encode()
+
+    def _urlopen(req, timeout=10):
+        url = req.full_url
+        pedidas.append(url)
+        if "list=search" in url:  # búsqueda de texto completo de Wikipedia
+            return Resp({"query": {"search": [{"title": "Programa Artemis"}]}})
+        if url.endswith("Programa%20Artemis"):
+            return Resp({"extract": "El programa Artemis es un programa de la NASA para volver a la Luna."})
+        raise Exception("404")
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", _urlopen)
+    r = main.cmd_wikipedia("misión Artemis de la NASA")
+    assert r == "El programa Artemis es un programa de la NASA para volver a la Luna."
+    assert len(pedidas) == 3  # resumen exacto (falla) -> buscador -> resumen del artículo
+
+
+def test_sin_clave_pide_resumir_wikipedia_una_vez():
+    assert "UNA vez" in investigacion.investigar("x")
+    assert "UNA sola vez" in agente.REGLAS_AGENTE and "cuéntalo" in agente.REGLAS_AGENTE

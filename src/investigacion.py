@@ -91,8 +91,9 @@ def investigar(pregunta):
     clave = os.environ.get("TAVILY_API_KEY")
     if not clave:
         return ("ERROR: la búsqueda web no está configurada (falta TAVILY_API_KEY en el .env; "
-                "pasos en docs/conectar-cuentas.md). Usa la herramienta wikipedia y dile a "
-                "David que la búsqueda web no está configurada.")
+                "pasos en docs/conectar-cuentas.md). Usa la herramienta wikipedia UNA vez "
+                "con el nombre corto del tema, resume lo que devuelva y dile a David que "
+                "la búsqueda web no está configurada.")
     try:
         datos = pedir("POST", URL_BUSQUEDA, headers={"Authorization": f"Bearer {clave}"},
                       json={"query": pregunta, "max_results": 5, "search_depth": "basic"})

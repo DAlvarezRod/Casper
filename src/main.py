@@ -549,17 +549,36 @@ def cmd_resumen():
     return "\n".join(lineas)
 
 
+def _wiki_json(url):
+    # JSON de Wikipedia, o None si falla (sin red, 404...).
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Casper/1.0"})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
 def cmd_wikipedia(tema):
     # Investigación sin dependencias externas: la API REST de Wikipedia
     # devuelve JSON con urllib de la librería estándar.
     if not tema:
         return "¿Qué quieres buscar? Ejemplo: wikipedia agujeros negros"
-    url = "https://es.wikipedia.org/api/rest_v1/page/summary/" + quote(tema)
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Casper/1.0"})
-        with urllib.request.urlopen(req, timeout=10) as r:
-            datos = json.load(r)
-    except Exception:
+    datos = _wiki_json("https://es.wikipedia.org/api/rest_v1/page/summary/" + quote(tema))
+    if not (datos or {}).get("extract"):
+        # El resumen exige el título EXACTO del artículo ("Programa Artemis",
+        # no "misión Artemis de la NASA"). Si no existe, el buscador de
+        # Wikipedia da el artículo más parecido: así una sola llamada basta
+        # (antes el modelo reintentaba con otros títulos y tardaba el doble).
+        # Búsqueda de texto completo, no opensearch: opensearch solo casa
+        # prefijos y no encuentra "Programa Artemis" desde "Artemis (programa...)".
+        busqueda = _wiki_json("https://es.wikipedia.org/w/api.php?action=query&list=search"
+                              "&srlimit=1&format=json&srsearch=" + quote(tema))
+        encontrados = ((busqueda or {}).get("query") or {}).get("search") or []
+        if encontrados:
+            datos = _wiki_json("https://es.wikipedia.org/api/rest_v1/page/summary/"
+                               + quote(encontrados[0]["title"]))
+    if not datos:
         return f"No encontré nada sobre '{tema}' en Wikipedia."
     if datos.get("type") == "disambiguation":
         return f"'{tema}' tiene varios significados. Sé más específico."
