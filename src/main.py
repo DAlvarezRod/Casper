@@ -33,6 +33,7 @@ from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
 import conectores
+import investigacion
 import memoria
 
 try:
@@ -1280,6 +1281,7 @@ EJECUTORES_LLM = {
     "completar_tarea": lambda numero: cmd_completar_tarea(str(numero)),
     "temporizador": lambda minutos: cmd_temporizador(str(minutos)),
     "wikipedia": lambda tema: cmd_wikipedia(tema),
+    "investigar": lambda pregunta: investigacion.investigar(pregunta),
     "recuerdame": lambda texto, cantidad, unidad: cmd_recordar(f"{texto} en {cantidad} {unidad}"),
     "cancelar_recordatorio": lambda numero: cmd_cancelar_recordatorio(str(numero)),
     "clima": lambda ciudad: cmd_clima(ciudad),

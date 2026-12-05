@@ -132,3 +132,37 @@ programa que lo usa y repite el `--conectar spotify`.
   `credenciales/cuentas.json` (o el archivo entero) y revoca el acceso en
   tu cuenta (Google: <https://myaccount.google.com/permissions>; Spotify:
   <https://www.spotify.com/account/apps/>; GitHub: borra el token).
+
+## 4. Búsqueda web: Tavily (Fase 14)
+
+Con esta clave Casper puede **investigar**: busca en la web, lee las mejores
+páginas y te responde citando sus URLs. Sin clave no se rompe nada: Casper
+te dice que la búsqueda web no está configurada y usa Wikipedia, como antes.
+
+**Por qué Tavily** (planes revisados en sus páginas el 5 dic 2026; los
+planes cambian, compruébalos antes de decidir):
+
+| | Tavily (elegida) | Brave Search API (alternativa) |
+|---|---|---|
+| Gratis | Plan "Researcher": **1.000 créditos al mes**, **sin tarjeta** | Sin plan gratis como tal: un crédito mensual (la página de planes dice $5 al mes; la portada, "hasta $20") |
+| Coste por búsqueda | 1 crédito (búsqueda básica, la que usa Casper) | $5 por 1.000 búsquedas |
+| Tarjeta | No hace falta | Obligatoria para suscribirse |
+
+Casper usa Tavily **solo para buscar** (1 crédito). Las páginas las lee él
+mismo, así que ~1.000 investigaciones al mes salen gratis.
+
+Pasos:
+
+1. Entra a <https://app.tavily.com/> y regístrate (con Google o correo).
+2. En el panel, copia tu **API key** (empieza por `tvly-`).
+3. Pégala en el `.env`:
+
+   ```
+   TAVILY_API_KEY=tvly-...
+   ```
+
+4. Reinicia Casper. Pruébalo con: `investiga qué pasó hoy con …`.
+
+El `.env` está en `.gitignore`: la clave nunca va a git. Si se acaban los
+créditos del mes, la herramienta lo dice (error HTTP 432) hasta que se
+reinicien el día 1.

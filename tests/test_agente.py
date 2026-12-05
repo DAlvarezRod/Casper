@@ -231,8 +231,10 @@ def test_herramientas_excluidas_no_estan_en_el_bucle():
     nombres = {d["name"] for d in agente._HERRAMIENTAS_GEMINI[0]["functionDeclarations"]}
     assert nombres == agente.HERRAMIENTAS_PERMITIDAS
     # Fase 13: las 24 de siempre + exactamente las de los conectores, nada más.
+    # Fase 14: + investigar (una sola herramienta nueva).
     import conectores
-    assert len(nombres) == 24 + len(conectores.definiciones())
+    assert len(nombres) == 24 + len(conectores.definiciones()) + 1
+    assert "investigar" in nombres
     assert not nombres & EXCLUIDAS
     assert not {t["function"]["name"] for t in agente._HERRAMIENTAS_OLLAMA} & EXCLUIDAS
 

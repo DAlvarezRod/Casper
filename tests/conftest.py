@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 import pytest
 
 import cerebro
+import investigacion
 import main
 from conectores import base as conectores_base
 from web import WebError
@@ -30,7 +31,8 @@ from web import WebError
 # las pruebas de Gemini), que tiene prioridad sobre este fixture.
 _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_PRO",
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
-                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID")
+                 "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
+                 "TAVILY_API_KEY")
 
 
 def _sin_red(*args, **kwargs):
@@ -48,6 +50,7 @@ def _entorno_limpio(monkeypatch, tmp_path):
     # Conectores (Fase 13): ninguna prueba toca las APIs reales ni lee las
     # credenciales reales de credenciales/; cada prueba tiene las suyas.
     monkeypatch.setattr(conectores_base, "pedir", _sin_red)
+    monkeypatch.setattr(investigacion, "pedir", _sin_red)  # Fase 14: nada de búsquedas reales
     monkeypatch.setattr(conectores_base, "RUTA_CREDENCIALES", str(tmp_path / "cuentas.json"))
     monkeypatch.setitem(main._confirmacion_pendiente, "nombre", None)
     monkeypatch.setitem(main._confirmacion_pendiente, "funcion", None)

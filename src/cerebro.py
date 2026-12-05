@@ -79,6 +79,12 @@ DEFINICIONES_HERRAMIENTAS = [
                  {"minutos": _numero("Minutos (puede ser decimal, por ejemplo 0.5).")}, ["minutos"]),
     _herramienta("wikipedia", "Busca un tema en Wikipedia y devuelve un resumen.",
                  {"tema": _texto("Tema a buscar, por ejemplo 'agujeros negros'.")}, ["tema"]),
+    # Fase 14: investigación web con fuentes (investigacion.py).
+    _herramienta("investigar", "Investiga en la web: busca, lee las mejores páginas y "
+                 "devuelve fragmentos con sus URLs. Úsala para actualidad, noticias, datos "
+                 "recientes o temas que no conoces con seguridad. No la uses para "
+                 "conocimiento general estable.",
+                 {"pregunta": _texto("La pregunta o el tema a investigar.")}, ["pregunta"]),
     _herramienta("recuerdame", "Programa un recordatorio.",
                  {"texto": _texto("Qué hay que recordar."),
                   "cantidad": _entero("En cuántos minutos u horas."),
