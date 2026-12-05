@@ -39,12 +39,17 @@ def nombre_corto():
 
 
 def saludo(hora, nombre):
-    # 5:00-11:59 días, 12:00-18:59 tardes, el resto noches.
-    if 5 <= hora < 12:
-        return f"Buenos días, {nombre}"
-    if 12 <= hora < 19:
-        return f"Buenas tardes, {nombre}"
-    return f"Buenas noches, {nombre}"
+    # Mismas franjas que el resumen de la CLI.
+    return f"{casper.saludo_hora(hora)}, {nombre}"
+
+
+def responder(mensaje):
+    # Única entrada al cerebro desde la cara: el mismo camino que la CLI.
+    return casper.process_message(casper.normalize_text(mensaje))
+
+
+def texto_aviso(texto):
+    return f"⏰ Recordatorio: {texto}"
 
 
 # Cada estado del orbe: periodo de la respiración (s), amplitud (fracción
@@ -68,16 +73,10 @@ def ojos_abiertos(t):
     return (t % PARPADEO_CADA) >= PARPADEO_DURA
 
 
-def quitar_saludo(resumen):
-    # cmd_resumen dice "Buenos días." a cualquier hora (bug conocido de la
-    # CLI). La ventana ya saluda bien arriba, así que aquí se quita.
-    return resumen.removeprefix("Buenos días. ")
-
-
 def armar_hoy(resumen, tareas, recordatorios, notas):
     # Secciones de la pestaña Hoy: [(título, texto)].
     return [
-        ("Resumen", quitar_saludo(resumen)),
+        ("Resumen", resumen),
         ("Tareas", tareas),
         ("Recordatorios", recordatorios),
         ("Notas", notas),
@@ -187,6 +186,9 @@ class Cara:
 
         self.cargar_hoy()
         self.cargar_memoria()
+        # Los recordatorios suenan en el hilo del temporizador: el aviso
+        # entra por la cola para tocar tkinter desde su propio hilo.
+        casper._AVISO_RECORDATORIO = self._encolar_aviso
         self._tick()
 
     # -- hilos: tkinter solo se toca desde su propio hilo --
@@ -248,8 +250,23 @@ class Cara:
     # -- pestaña Hoy --
     def _crear_hoy(self, marco):
         self.tabs.add(marco, text="Hoy")
+        # Banner de recordatorio: oculto hasta que suene uno; clic lo cierra.
+        self.banner = self.tk.Label(marco, bg=SOL, fg=FONDO, anchor="w", justify="left",
+                                    wraplength=380, font=("Segoe UI", 10, "bold"),
+                                    padx=10, pady=6, cursor="hand2")
+        self.banner.bind("<Button-1>", lambda e: self.banner.pack_forget())
         self.txt_hoy = self._texto(marco)
         self.txt_hoy.pack(fill="both", expand=True, pady=6)
+
+    # -- avisos de recordatorio --
+    def _encolar_aviso(self, texto):
+        self.cola.put(lambda: self.aviso(texto))
+
+    def aviso(self, texto):
+        self.banner.config(text=texto_aviso(texto) + "   ✕")
+        self.banner.pack(fill="x", pady=(6, 0), before=self.txt_hoy)
+        self._chat("casper", texto_aviso(texto))
+        self.mostrar()
 
     def cargar_hoy(self):
         self._escribir_hoy([("Cargando el informe de hoy…", "")])
@@ -307,9 +324,7 @@ class Cara:
         self.tabs.select(1)
         self._chat("tu", texto)
         self.ocupado, self.estado = True, "pensando"
-        # El mismo camino que la CLI: normalizar y despachar.
-        self.en_fondo(lambda: casper.process_message(casper.normalize_text(texto)),
-                      lambda r: self._respuesta(texto, r, hablar))
+        self.en_fondo(lambda: responder(texto), lambda r: self._respuesta(texto, r, hablar))
 
     def _respuesta(self, pregunta, respuesta, hablar):
         if respuesta == "salir":  # en la cara, "salir" esconde la ventana
@@ -357,8 +372,23 @@ class Cara:
         tk.Entry(marco, textvariable=self.busqueda, bg=FONDO_2, fg=BLANCO,
                  insertbackground=BLANCO, relief="flat",
                  font=("Segoe UI", 11)).pack(fill="x", pady=(0, 6), ipady=5)
-        self.lista_mem = tk.Frame(marco, bg=FONDO)
-        self.lista_mem.pack(fill="both", expand=True)
+        # Lista con scroll: un Frame dentro de un Canvas con Scrollbar.
+        cont = tk.Frame(marco, bg=FONDO)
+        cont.pack(fill="both", expand=True)
+        lienzo = self.lienzo_mem = tk.Canvas(cont, bg=FONDO, highlightthickness=0)
+        barra = tk.Scrollbar(cont, orient="vertical", command=lienzo.yview)
+        lienzo.configure(yscrollcommand=barra.set)
+        barra.pack(side="right", fill="y")
+        lienzo.pack(side="left", fill="both", expand=True)
+        self.lista_mem = tk.Frame(lienzo, bg=FONDO)
+        ventana = lienzo.create_window((0, 0), window=self.lista_mem, anchor="nw")
+        self.lista_mem.bind("<Configure>",
+                            lambda e: lienzo.configure(scrollregion=lienzo.bbox("all")))
+        lienzo.bind("<Configure>", lambda e: lienzo.itemconfigure(ventana, width=e.width))
+        # La rueda del ratón solo mueve esta lista mientras el puntero está encima.
+        lienzo.bind("<Enter>", lambda e: lienzo.bind_all(
+            "<MouseWheel>", lambda ev: lienzo.yview_scroll(-ev.delta // 120, "units")))
+        lienzo.bind("<Leave>", lambda e: lienzo.unbind_all("<MouseWheel>"))
 
     def cargar_memoria(self):
         tk = self.tk
@@ -368,7 +398,6 @@ class Cara:
         if not hechos:
             tk.Label(self.lista_mem, text="Nada por aquí. En el chat: recuerda que …",
                      bg=FONDO, fg=GRIS, font=("Segoe UI", 10)).pack(anchor="w")
-        # shortcut: sin scroll, con muchos hechos la lista se corta; la búsqueda los encuentra.
         for pos, texto in hechos:
             fila = tk.Frame(self.lista_mem, bg=FONDO_2)
             fila.pack(fill="x", pady=2)

@@ -1,5 +1,7 @@
 # Pruebas de la lógica no-GUI de la cara (Fase 9): ninguna abre ventanas.
 import os
+import queue
+from types import SimpleNamespace
 
 import cara
 
@@ -38,10 +40,50 @@ def test_ojos_parpadean():
     assert not cara.ojos_abiertos(cara.PARPADEO_CADA + 0.05)
 
 
-def test_hoy_quita_el_buenos_dias_del_resumen():
-    secciones = cara.armar_hoy("Buenos días. Hoy es lunes.", "t", "r", "n")
-    assert secciones[0] == ("Resumen", "Hoy es lunes.")
+def test_hoy_deja_el_resumen_tal_cual():
+    # El resumen ya saluda según la hora: la cara no lo recorta.
+    secciones = cara.armar_hoy("Buenas tardes. Hoy es lunes.", "t", "r", "n")
+    assert secciones[0] == ("Resumen", "Buenas tardes. Hoy es lunes.")
     assert [titulo for titulo, _ in secciones] == ["Resumen", "Tareas", "Recordatorios", "Notas"]
+
+
+def test_responder_normaliza_y_despacha(monkeypatch):
+    recibidos = []
+    monkeypatch.setattr(cara.casper, "process_message", lambda m: recibidos.append(m) or "ok")
+    assert cara.responder("Qué HORA es") == "ok"
+    assert recibidos == [cara.casper.normalize_text("Qué HORA es")]
+
+
+def _cara_sin_ventana():
+    # Una Cara sin tkinter: solo los atributos que tocan enviar/aviso.
+    c = object.__new__(cara.Cara)
+    c.ocupado = False
+    c.entrada = SimpleNamespace(get=lambda: "", delete=lambda *a: None)
+    c.tabs = SimpleNamespace(select=lambda i: None)
+    c._chat = lambda quien, texto: None
+    c.en_fondo = lambda trabajo, al_terminar: al_terminar(trabajo())
+    return c
+
+
+def test_el_chat_pasa_por_responder(monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(cara, "responder", lambda m: llamadas.append(m) or "hola David")
+    c = _cara_sin_ventana()
+    c._respuesta = lambda pregunta, r, hablar: llamadas.append(("respuesta", r))
+    c.enviar("hola")
+    assert llamadas == ["hola", ("respuesta", "hola David")]
+
+
+def test_aviso_de_recordatorio_entra_por_la_cola():
+    c = _cara_sin_ventana()
+    c.cola = queue.Queue()
+    avisos = []
+    c.aviso = avisos.append
+    c._encolar_aviso("llamar al banco")
+    assert avisos == []  # aún no: tkinter lo procesa en su hilo
+    c.cola.get_nowait()()
+    assert avisos == ["llamar al banco"]
+    assert cara.texto_aviso("llamar al banco") == "⏰ Recordatorio: llamar al banco"
 
 
 def test_toggle_de_proveedor():

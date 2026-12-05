@@ -493,6 +493,15 @@ def cmd_ayuda():
     )
 
 
+def saludo_hora(hora):
+    # 5:00-11:59 días, 12:00-18:59 tardes, el resto noches.
+    if 5 <= hora < 12:
+        return "Buenos días"
+    if 12 <= hora < 19:
+        return "Buenas tardes"
+    return "Buenas noches"
+
+
 def cmd_resumen():
     # El informe matutino de Jarvis: agrega fecha, tareas, notas y batería
     # en un solo mensaje proactivo. La proactividad es no esperar a que
@@ -503,7 +512,7 @@ def cmd_resumen():
     pendientes = [t for t in tareas if not t["hecha"]]
     notas = _cargar_json(NOTAS_PATH, [])
     lineas = [
-        f"Buenos días. Hoy es {dia} {hoy.strftime('%d/%m/%Y')}, son las {hoy.strftime('%H:%M')}.",
+        f"{saludo_hora(hoy.hour)}. Hoy es {dia} {hoy.strftime('%d/%m/%Y')}, son las {hoy.strftime('%H:%M')}.",
         f"Tienes {len(pendientes)} tarea(s) pendiente(s).",
         f"Tienes {len(notas)} nota(s) guardada(s).",
     ]
@@ -811,6 +820,9 @@ def cmd_completar_tarea(numero):
 # --- Recordatorios (completan la Fase 3: memoria que sobrevive reinicios) ---
 
 RECORDATORIOS_PATH = "recordatorios.json"
+# Hook opcional: la cara (cara.py) lo conecta para mostrar el aviso en la
+# ventana. Recibe el texto del recordatorio. La CLI lo deja en None.
+_AVISO_RECORDATORIO = None
 
 
 def _programar_recordatorio(rec):
@@ -836,6 +848,9 @@ def _disparar_recordatorio(rid):
         winsound.Beep(880, 500)
     print(f"\nCasper: ¡Recordatorio! {rec['texto']}")
     _guardar_json(RECORDATORIOS_PATH, [r for r in recs if r["id"] != rid])
+    # Después de guardar: si el hook falla, el recordatorio no vuelve a sonar.
+    if _AVISO_RECORDATORIO is not None:
+        _AVISO_RECORDATORIO(rec["texto"])
 
 
 def _reprogramar_recordatorios():

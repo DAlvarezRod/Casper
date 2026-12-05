@@ -411,8 +411,15 @@ def test_cmd_resumen(monkeypatch, tmp_path):
     main.cmd_tarea("estudiar redes")
     main.cmd_nota("recordatorio")
     main.cmd_recordar("llamar al banco en 60 minutos")
+    from datetime import datetime as _dt
+    class _Tarde(_dt):  # las 3 de la tarde, para que el saludo sea predecible
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 5, 15, 0)
+    monkeypatch.setattr(main, "datetime", _Tarde)
     resumen = main.cmd_resumen()
-    assert "Buenos días" in resumen
+    assert resumen.startswith("Buenas tardes. Hoy es")
+    assert "Buenos días" not in resumen
     assert "1 tarea(s) pendiente(s)" in resumen
     assert "1 nota(s)" in resumen
     assert "80%" in resumen
@@ -431,7 +438,7 @@ def test_cmd_resumen_sin_internet(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "cmd_clima", _boom)
     monkeypatch.setattr(main, "cmd_dolar", _boom)
     resumen = main.cmd_resumen()
-    assert "Buenos días" in resumen
+    assert "Hoy es" in resumen
     assert "Clima" not in resumen
     assert "Dólar" not in resumen
 
@@ -449,9 +456,9 @@ def test_modo_briefing_guarda_informe(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr("builtins.input", _nunca_pedir_entrada)
     main.main()
     guardado = (tmp_path / "briefing.txt").read_text(encoding="utf-8")
-    assert "Buenos días" in guardado
+    assert "Hoy es" in guardado
     assert "16°C" in guardado
-    assert "Buenos días" in capsys.readouterr().out
+    assert "Hoy es" in capsys.readouterr().out
 
 
 def test_informe_pendiente_se_muestra_una_vez(monkeypatch, tmp_path, capsys):
@@ -592,6 +599,26 @@ def test_disparar_recordatorio_limpia(monkeypatch, tmp_path, capsys):
     # Cancelado antes de sonar: no hace nada.
     main._disparar_recordatorio(1)
     assert capsys.readouterr().out == ""
+
+
+def test_saludo_hora_por_franjas():
+    assert main.saludo_hora(5) == main.saludo_hora(11) == "Buenos días"
+    assert main.saludo_hora(12) == main.saludo_hora(18) == "Buenas tardes"
+    assert main.saludo_hora(19) == main.saludo_hora(0) == main.saludo_hora(4) == "Buenas noches"
+
+
+def test_disparar_recordatorio_llama_al_hook(monkeypatch, tmp_path, capsys):
+    # La cara conecta _AVISO_RECORDATORIO; la CLI sigue imprimiendo igual.
+    monkeypatch.chdir(tmp_path)
+    avisos = []
+    monkeypatch.setattr(main, "_AVISO_RECORDATORIO", avisos.append)
+    main._guardar_json(main.RECORDATORIOS_PATH, [{"id": 1, "texto": "aviso", "timestamp": 9999999999}])
+    main._disparar_recordatorio(1)
+    assert avisos == ["aviso"]
+    assert "¡Recordatorio! aviso" in capsys.readouterr().out
+    assert main._cargar_json(main.RECORDATORIOS_PATH, []) == []  # se guarda antes del hook
+    main._disparar_recordatorio(1)  # cancelado/ya sonado: el hook no se llama
+    assert avisos == ["aviso"]
 
 
 def test_reprogramar_anuncia_vencidos(monkeypatch, tmp_path, capsys):

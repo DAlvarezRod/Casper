@@ -4,3 +4,9 @@ __pycache__/
 .env
 .vscode/
 *.db
+
+# Datos personales de Casper (fuera de git)
+notas.json
+tareas.json
+recordatorios.json
+captura_*.png
