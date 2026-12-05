@@ -84,7 +84,10 @@ DEFINICIONES_HERRAMIENTAS = [
                  "devuelve fragmentos con sus URLs. Úsala para actualidad, noticias, datos "
                  "recientes o temas que no conoces con seguridad. No la uses para "
                  "conocimiento general estable.",
-                 {"pregunta": _texto("La pregunta o el tema a investigar.")}, ["pregunta"]),
+                 {"pregunta": _texto("La pregunta o el tema a investigar. Si es de "
+                                     "actualidad, conserva las palabras de tiempo (hoy, esta "
+                                     "semana, últimas...): con ellas se buscan noticias recientes.")},
+                 ["pregunta"]),
     _herramienta("recuerdame", "Programa un recordatorio.",
                  {"texto": _texto("Qué hay que recordar."),
                   "cantidad": _entero("En cuántos minutos u horas."),

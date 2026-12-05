@@ -183,3 +183,65 @@ def test_wikipedia_encuentra_el_articulo_aunque_el_titulo_no_sea_exacto(monkeypa
 def test_sin_clave_pide_resumir_wikipedia_una_vez():
     assert "UNA vez" in investigacion.investigar("x")
     assert "UNA sola vez" in agente.REGLAS_AGENTE and "cuéntalo" in agente.REGLAS_AGENTE
+
+
+# --- Actualidad: noticias recientes y fechas visibles ---
+
+def test_rango_de_actualidad():
+    r = investigacion.rango_actualidad
+    assert r("qué pasó hoy con el dólar") == "day"
+    assert r("noticias de última hora del Congreso") == "day"  # no "month" por "última"
+    assert r("Ahora mismo, ¿cómo va el partido?") == "day"
+    assert r("qué pasó esta semana con Artemis") == "week"
+    assert r("qué dijo ayer el presidente") == "week"
+    assert r("las últimas noticias de la NASA") == "month"
+    assert r("avances recientes en fusión nuclear") == "month"
+    assert r("historia del imperio romano") is None
+    assert r("cómo funciona la fotosíntesis") is None
+    assert r("ahorrar dinero") is None  # "ahora" solo como palabra entera
+
+
+def _ultima_busqueda(llamadas):
+    return next(kw["json"] for m, u, kw in llamadas if u == investigacion.URL_BUSQUEDA)
+
+
+def test_actualidad_busca_noticias_del_periodo(monkeypatch):
+    llamadas = _buscador(monkeypatch, [_resultado(1)], {"https://ejemplo1.com/nota": PAGINA})
+    r = investigacion.investigar("qué pasó esta semana con la misión Artemis")
+    busqueda = _ultima_busqueda(llamadas)
+    assert busqueda["topic"] == "news" and busqueda["time_range"] == "week"
+    assert busqueda["include_published_date"] is True
+    assert "Búsqueda de noticias de la última semana." in r
+
+
+def test_pregunta_general_no_filtra_por_fecha_pero_pide_la_fecha(monkeypatch):
+    llamadas = _buscador(monkeypatch, [_resultado(1)], {"https://ejemplo1.com/nota": PAGINA})
+    investigacion.investigar("historia del programa Apolo")
+    busqueda = _ultima_busqueda(llamadas)
+    assert "topic" not in busqueda and "time_range" not in busqueda
+    assert busqueda["include_published_date"] is True  # la fecha se ve siempre
+
+
+def test_fuente_vieja_y_reciente_con_su_fecha(monkeypatch):
+    # El caso de la prueba en vivo: una nota de marzo y una de esta semana.
+    vieja = dict(_resultado(1), title="Artemis II se prepara", published_date="Mon, 30 Mar 2026 09:00:00 GMT")
+    reciente = dict(_resultado(2), title="Artemis II ya volvió", published_date="Thu, 03 Dec 2026 18:30:00 GMT")
+    sin_fecha = dict(_resultado(3), title="Blog sin fecha", published_date=None)
+    _buscador(monkeypatch, [vieja, reciente, sin_fecha],
+              {r["url"]: PAGINA for r in (vieja, reciente, sin_fecha)})
+    r = investigacion.investigar("qué pasó esta semana con Artemis", hoy="2026-12-05")
+    assert "[1] Artemis II se prepara\nURL: https://ejemplo1.com/nota\n" \
+           "Fecha de publicación: Mon, 30 Mar 2026 09:00:00 GMT" in r
+    assert "[2] Artemis II ya volvió\nURL: https://ejemplo2.com/nota\n" \
+           "Fecha de publicación: Thu, 03 Dec 2026 18:30:00 GMT" in r
+    assert "[3] Blog sin fecha\nURL: https://ejemplo3.com/nota\n" \
+           "Fecha de publicación: sin fecha (Tavily no la detectó)" in r
+    # El modelo tiene con qué comparar: la fecha de hoy y la instrucción.
+    assert "Hoy es 2026-12-05" in r
+    assert "no presentes como actual una fuente vieja" in r
+
+
+def test_sin_noticias_del_periodo_lo_dice(monkeypatch):
+    _buscador(monkeypatch, [], {})
+    r = investigacion.investigar("qué pasó hoy en Marte")
+    assert r.startswith("No encontré noticias del último día") and "no inventes" in r
