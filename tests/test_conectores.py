@@ -420,3 +420,36 @@ def test_credenciales_fuera_de_git():
         assert "credenciales/" in f.read().split()
     # Ningún identificador de cliente quemado en el código: todo viene del .env.
     assert all(c["id_env"].isupper() for c in base.OAUTH.values())
+
+
+def test_spotify_usa_la_redireccion_fija_8888(monkeypatch):
+    # El dashboard de Spotify exige registrar la URI con puerto: 127.0.0.1:8888.
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "spotify-falso")
+    pedido = {}
+
+    def navegador(url):
+        q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
+        pedido.update(q)
+        destino = f"{q['redirect_uri']}/?code=c&state={q['state']}"
+        threading.Thread(target=lambda: urllib.request.urlopen(destino, timeout=5).read()).start()
+
+    llamadas = _http(monkeypatch, [("POST", "accounts.spotify.com/api/token",
+                                    {"access_token": "a", "refresh_token": "r", "expires_in": 3600})])
+    assert conectores.buscar("spotify").conectar(abrir=navegador) == "Spotify conectado."
+    assert pedido["redirect_uri"] == "http://127.0.0.1:8888"
+    assert llamadas[0][2]["data"]["redirect_uri"] == "http://127.0.0.1:8888"  # el canje debe coincidir
+    assert "client_secret" not in llamadas[0][2]["data"]
+
+
+def test_puerto_ocupado_da_un_error_claro(monkeypatch):
+    import socket
+    monkeypatch.setenv("SPOTIFY_CLIENT_ID", "spotify-falso")
+    ocupante = socket.socket()
+    ocupante.bind(("127.0.0.1", 0))
+    ocupante.listen()
+    monkeypatch.setitem(base.OAUTH["spotify"], "puerto", ocupante.getsockname()[1])
+    try:
+        with pytest.raises(base.ErrorConector, match="está ocupado"):
+            conectores.buscar("spotify").conectar(abrir=lambda url: None)
+    finally:
+        ocupante.close()

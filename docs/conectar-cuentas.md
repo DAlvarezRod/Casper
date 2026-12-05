@@ -80,9 +80,8 @@ personal (Google mostrará igualmente el aviso de app no verificada).
 
 1. Entra a <https://developer.spotify.com/dashboard> y pulsa **Create app**.
 2. Nombre `Casper`, descripción la que quieras.
-   **Redirect URI**: `http://127.0.0.1` (exactamente así, **sin puerto**:
-   Casper elige un puerto libre y Spotify lo permite en direcciones
-   loopback; `localhost` no vale). Marca **Web API**. Guarda.
+   **Redirect URI**: `http://127.0.0.1:8888` (exactamente así; `localhost`
+   no vale). Pulsa **Add**, marca **Web API** y guarda.
 3. En **Settings** copia el **Client ID** al `.env` (no hace falta el
    secreto: Casper usa PKCE):
 
@@ -100,6 +99,9 @@ personal (Google mostrará igualmente el aviso de app no verificada).
 
 Reproducir y pausar desde otra app exige **Spotify Premium** y tener
 Spotify abierto en algún dispositivo (portátil o móvil).
+
+Si al conectar Casper dice que **el puerto 8888 está ocupado**, cierra el
+programa que lo usa y repite el `--conectar spotify`.
 
 ## 3. GitHub (token personal de solo lectura)
 

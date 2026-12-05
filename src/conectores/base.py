@@ -47,6 +47,9 @@ OAUTH = {
         "id_env": "SPOTIFY_CLIENT_ID",
         "secreto_env": None,  # con PKCE, Spotify no necesita secreto
         "extra": {},
+        # El dashboard de Spotify no acepta la URI sin puerto: se registra
+        # exactamente http://127.0.0.1:8888 (docs/conectar-cuentas.md).
+        "puerto": 8888,
     },
 }
 
@@ -148,15 +151,21 @@ class Conector:
         return f"{self.titulo} conectado."
 
     def _consentir(self, abrir):
-        # OAuth 2.0 con PKCE y redirección a 127.0.0.1 en un puerto libre:
-        # el navegador vuelve a este pequeño servidor con el código.
+        # OAuth 2.0 con PKCE y redirección a 127.0.0.1: el navegador vuelve a
+        # este pequeño servidor con el código. Puerto fijo si el proveedor lo
+        # exige (Spotify: 8888); si no, uno libre (Google lo permite).
         cfg = OAUTH[self.oauth]
         cliente_id = _env(cfg["id_env"])
         verificador = secrets.token_urlsafe(64)
         reto = base64.urlsafe_b64encode(
             hashlib.sha256(verificador.encode()).digest()).decode().rstrip("=")
         estado = secrets.token_urlsafe(16)
-        servidor = HTTPServer(("127.0.0.1", 0), _Receptor)
+        puerto = cfg.get("puerto", 0)
+        try:
+            servidor = HTTPServer(("127.0.0.1", puerto), _Receptor)
+        except OSError:
+            raise ErrorConector(f"El puerto {puerto} está ocupado por otro programa; "
+                                f"ciérralo e inténtalo de nuevo.")
         servidor.timeout, servidor.recibido = 300, {}
         redireccion = f"http://127.0.0.1:{servidor.server_address[1]}"
         url = cfg["autorizar"] + "?" + urlencode({
