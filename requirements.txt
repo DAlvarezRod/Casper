@@ -1,6 +1,7 @@
 pytest
 psutil
 pillow
+pystray
 pyautogui
 requests
 pyttsx3
