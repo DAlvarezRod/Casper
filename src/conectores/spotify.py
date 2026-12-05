@@ -105,9 +105,13 @@ class Spotify(Conector):
         else:
             pista = self._pista(que)
             if not pista:
-                return f"No encontré «{que}» en Spotify."
+                return f"No tienes una lista llamada «{que}» ni encontré esa canción en Spotify."
             cuerpo = {"uris": [pista["uri"]]}
-            descripcion = f"«{pista['name']}» de {_artistas(pista)}"
+            # Dicho claro: sin esto, "pon mi lista de estudio" ponía la primera
+            # canción que Spotify encontraba buscando "estudio" y el modelo
+            # contestaba "puse tu música para estudiar".
+            descripcion = (f"«{pista['name']}» de {_artistas(pista)} (no tienes una lista "
+                           f"llamada «{que}»; es la canción que encontré buscándolo)")
         return self._reproductor("PUT", "me/player/play", json=cuerpo) or f"Reproduciendo {descripcion}."
 
     def pausar(self):

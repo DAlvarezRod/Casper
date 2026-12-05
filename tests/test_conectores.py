@@ -453,3 +453,19 @@ def test_puerto_ocupado_da_un_error_claro(monkeypatch):
             conectores.buscar("spotify").conectar(abrir=lambda url: None)
     finally:
         ocupante.close()
+
+
+def test_spotify_sin_esa_lista_lo_dice_claro(monkeypatch):
+    # Caso real en vivo: "pon mi lista de estudio" sin lista "estudio" ponía
+    # una canción cualquiera y el modelo decía "puse tu música para estudiar".
+    _conectar("spotify")
+    _http(monkeypatch, [
+        ("GET", "me/playlists", {"items": [{"name": "Tokyo Rain", "id": "p", "uri": "spotify:playlist:p"}]}),
+        ("GET", "search", {"tracks": {"items": [{"name": "DÁKITI", "uri": "spotify:track:t",
+                                                 "artists": [{"name": "Bad Bunny"}]}]}}),
+        ("GET", "me/player/devices", {"devices": [{"id": "d", "is_active": True}]}),
+        ("PUT", "me/player/play", None),
+    ])
+    r = _ejecutar("musica_reproducir", que="estudio")
+    assert "no tienes una lista llamada «estudio»" in r
+    assert "DÁKITI" in r
