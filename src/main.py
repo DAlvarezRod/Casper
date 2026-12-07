@@ -32,6 +32,7 @@ from voz import escuchar, hablar
 from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
+import ojos
 import conectores
 import investigacion
 import memoria
@@ -1159,6 +1160,17 @@ def _agente_en_pausa():
 
 
 def process_message(message):
+    # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
+    # El permiso dura lo que dura el turno: fuera de él (temporizadores,
+    # recordatorios) no hay mensaje y nunca se captura.
+    ojos.turno["mensaje"] = message
+    try:
+        return _procesar(message)
+    finally:
+        ojos.turno["mensaje"] = ""
+
+
+def _procesar(message):
     # Fase 12: Casper razona primero. El bucle agente (agente.py) recibe el
     # mensaje; si no puede correr o falla (sin clave, sin internet, 429,
     # timeout, lo que sea), responde el despachador de siempre, en silencio.
@@ -1305,6 +1317,8 @@ EJECUTORES_LLM = {
     "cancelar_recordatorio": lambda numero: cmd_cancelar_recordatorio(str(numero)),
     "clima": lambda ciudad: cmd_clima(ciudad),
     "convertir": lambda cantidad, origen, destino: cmd_convertir(f"{cantidad} {origen} a {destino}"),
+    "ver_pantalla": ojos.ver_pantalla,
+    "ver_camara": ojos.ver_camara,
 }
 # Fase 13: Gmail, Calendar, Drive, Spotify y GitHub. Las herramientas que
 # escriben fuera de la máquina reciben pedir_confirmacion: proponen, y la

@@ -21,6 +21,7 @@ import pytest
 import cerebro
 import investigacion
 import main
+import ojos
 from conectores import base as conectores_base
 from web import WebError
 
@@ -57,3 +58,10 @@ def _entorno_limpio(monkeypatch, tmp_path):
     # El cortocircuito del bucle agente es estado global: sin esto, una
     # prueba que falla por red dejaría el bucle saltado en la siguiente.
     monkeypatch.setitem(main._cortocircuito, "desde", None)
+    # Fase 15: nunca la pantalla ni la cámara reales, ni la carpeta real de capturas.
+    def _sin_ojos():
+        raise OSError("captura real bloqueada en las pruebas")
+    monkeypatch.setattr(ojos, "capturar_pantalla", _sin_ojos)
+    monkeypatch.setattr(ojos, "capturar_camara", _sin_ojos)
+    monkeypatch.setattr(ojos, "CARPETA_CAPTURAS", str(tmp_path / "capturas"))
+    monkeypatch.setitem(ojos.turno, "mensaje", "")

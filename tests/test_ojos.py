@@ -1,0 +1,251 @@
+# Pruebas de los ojos de Casper (Fase 15). Nunca la pantalla ni la cámara
+# reales (el conftest las bloquea) ni la API real: capturas y visión simuladas.
+import base64
+import copy
+import io
+import os
+import sys
+import types
+
+from PIL import Image
+
+import agente
+import cerebro
+import main
+import ojos
+from web import WebError
+
+# La función real, antes de que el conftest la bloquee en cada prueba.
+_CAPTURAR_CAMARA_REAL = ojos.capturar_camara
+
+
+def _imagen(ancho=3000, alto=2000):
+    return Image.new("RGB", (ancho, alto), (30, 60, 90))
+
+
+def _vision(monkeypatch, respuesta="Veo el Bloc de notas con el texto «hola»."):
+    # Gemini de mentira: guarda lo que recibió y responde un texto fijo.
+    recibidas = []
+
+    def _post(url, cuerpo, timeout=None, **kw):
+        recibidas.append((url, copy.deepcopy(cuerpo)))
+        if isinstance(respuesta, Exception):
+            raise respuesta
+        return {"candidates": [{"content": {"parts": [{"text": respuesta}]}}]}
+
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    return recibidas
+
+
+def _capturas(monkeypatch, nombre, imagen=None):
+    # Cuenta cuántas veces se capturó de verdad (simulado).
+    veces = []
+    monkeypatch.setattr(ojos, nombre, lambda: veces.append(1) or (imagen or _imagen()))
+    return veces
+
+
+def _pide(monkeypatch, mensaje):
+    monkeypatch.setitem(ojos.turno, "mensaje", mensaje)
+
+
+# --- Pantalla ---
+
+def test_ver_pantalla_devuelve_lo_que_describe_el_modelo(monkeypatch):
+    recibidas = _vision(monkeypatch)
+    _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    assert ojos.ver_pantalla("¿Qué hay en mi pantalla?") == "Veo el Bloc de notas con el texto «hola»."
+    (url, cuerpo), = recibidas
+    assert "generativelanguage.googleapis.com" in url  # Gemini, la misma API del cerebro
+    partes = cuerpo["contents"][0]["parts"]
+    assert partes[0]["text"] == "¿Qué hay en mi pantalla?"
+    # La imagen va reducida (no inunda el contexto) y en JPEG, en memoria.
+    imagen = Image.open(io.BytesIO(base64.b64decode(partes[1]["inline_data"]["data"])))
+    assert partes[1]["inline_data"]["mime_type"] == "image/jpeg"
+    assert max(imagen.size) == ojos.LADO_MAXIMO and imagen.size == (1600, 1067)
+    # Las instrucciones piden no adivinar ni identificar personas.
+    sistema = cuerpo["system_instruction"]["parts"][0]["text"]
+    assert "en vez de adivinar" in sistema and "por su nombre" in sistema
+
+
+# --- Cámara ---
+
+def test_ver_camara_describe_un_fotograma(monkeypatch):
+    _vision(monkeypatch, "Una habitación con una estantería detrás de una persona.")
+    veces = _capturas(monkeypatch, "capturar_camara", _imagen(640, 480))
+    _pide(monkeypatch, "que se ve en la camara")
+    assert ojos.ver_camara("qué se ve") == "Una habitación con una estantería detrás de una persona."
+    assert len(veces) == 1  # un fotograma por petición
+
+
+class _CamaraFalsa:
+    def __init__(self, abierta=True):
+        self.abierta, self.lecturas, self.soltada = abierta, 0, False
+
+    def isOpened(self):
+        return self.abierta
+
+    def read(self):
+        self.lecturas += 1
+        import numpy
+        return True, numpy.zeros((48, 64, 3), dtype="uint8")
+
+    def release(self):
+        self.soltada = True
+
+
+def _cv2_falso(monkeypatch, camara):
+    modulo = types.SimpleNamespace(VideoCapture=lambda i, api: camara, CAP_DSHOW=700,
+                                   COLOR_BGR2RGB=4, cvtColor=lambda f, c: f[:, :, ::-1])
+    monkeypatch.setitem(sys.modules, "cv2", modulo)
+
+
+def test_capturar_camara_toma_un_fotograma_y_suelta_la_camara(monkeypatch):
+    camara = _CamaraFalsa()
+    _cv2_falso(monkeypatch, camara)
+    imagen = _CAPTURAR_CAMARA_REAL()
+    assert imagen.size == (64, 48)
+    assert camara.soltada and camara.lecturas <= 5  # nada de vídeo: se suelta enseguida
+
+
+def test_camara_no_disponible_se_dice_sin_inventar(monkeypatch):
+    camara = _CamaraFalsa(abierta=False)
+    _cv2_falso(monkeypatch, camara)
+    recibidas = _vision(monkeypatch)
+    monkeypatch.setattr(ojos, "capturar_camara", _CAPTURAR_CAMARA_REAL)
+    _pide(monkeypatch, "que hay en la camara")
+    resultado = ojos.ver_camara()
+    assert resultado.startswith("ERROR: no pude capturar la cámara") and "no hay cámara" in resultado
+    assert camara.soltada and recibidas == []  # sin imagen no se le pregunta nada al modelo
+
+
+# --- Fallos: se dicen, no se inventan ---
+
+def test_fallo_de_captura_de_pantalla_se_dice(monkeypatch):
+    recibidas = _vision(monkeypatch)
+    _pide(monkeypatch, "mira mi pantalla")  # el conftest hace fallar la captura
+    resultado = ojos.ver_pantalla()
+    assert resultado.startswith("ERROR: no pude capturar la pantalla") and recibidas == []
+
+
+def test_fallo_del_modelo_de_vision_se_dice(monkeypatch):
+    _vision(monkeypatch, WebError("No hay conexión a internet o el servicio no responde."))
+    _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "lee el texto de mi pantalla")
+    resultado = ojos.ver_pantalla("lee el texto")
+    assert resultado.startswith("ERROR: tomé la pantalla pero el modelo de visión no respondió")
+
+
+def test_modelo_sin_descripcion_no_se_rellena(monkeypatch):
+    _vision(monkeypatch, "")
+    _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    assert ojos.ver_pantalla().startswith("ERROR: tomé la pantalla pero el modelo no devolvió")
+
+
+def test_con_ollama_lo_dice_y_no_captura(monkeypatch):
+    monkeypatch.setenv("CASPER_LLM", "ollama")
+    veces = _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    resultado = ojos.ver_pantalla()
+    assert "Ollama solo entiende texto" in resultado and "CASPER_LLM=gemini" in resultado
+    assert veces == []
+
+
+# --- Guardar: solo si se pide ---
+
+def test_no_se_guarda_por_defecto(monkeypatch):
+    _vision(monkeypatch)
+    _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    resultado = ojos.ver_pantalla()
+    assert "guardada" not in resultado
+    assert not os.path.exists(ojos.CARPETA_CAPTURAS)  # ni siquiera se crea la carpeta
+
+
+def test_se_guarda_solo_si_se_pide_y_se_dice_la_ruta(monkeypatch):
+    _vision(monkeypatch, "Una taza en un escritorio.")
+    _capturas(monkeypatch, "capturar_camara", _imagen(64, 48))
+    _pide(monkeypatch, "mira la camara y guarda la foto")
+    resultado = ojos.ver_camara(guardar=True)
+    archivos = os.listdir(ojos.CARPETA_CAPTURAS)
+    assert len(archivos) == 1 and archivos[0].startswith("camara_") and archivos[0].endswith(".png")
+    ruta = os.path.abspath(os.path.join(ojos.CARPETA_CAPTURAS, archivos[0]))
+    assert resultado == f"Una taza en un escritorio.\n(Captura guardada en {ruta})"
+
+
+# --- Privacidad: solo si David lo pide en este turno ---
+
+def test_sin_pedirlo_en_el_turno_no_se_captura(monkeypatch):
+    recibidas = _vision(monkeypatch)
+    pantalla = _capturas(monkeypatch, "capturar_pantalla")
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _pide(monkeypatch, "quien fue simon bolivar")
+    assert ojos.ver_pantalla().startswith("ERROR: no capturo la pantalla")
+    assert ojos.ver_camara().startswith("ERROR: no capturo la cámara")
+    _pide(monkeypatch, "")  # fuera de un turno: temporizadores, recordatorios
+    assert ojos.ver_pantalla().startswith("ERROR") and ojos.ver_camara().startswith("ERROR")
+    assert pantalla == camara == recibidas == []
+
+
+def test_pedir_la_pantalla_no_abre_la_camara(monkeypatch):
+    _vision(monkeypatch)
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    assert ojos.ver_camara().startswith("ERROR: no capturo la cámara") and camara == []
+
+
+def _sin_memoria(monkeypatch):
+    monkeypatch.setattr(main.memoria, "obtener_historial", lambda n: [])
+    monkeypatch.setattr(main.memoria, "listar_hechos", lambda: [])
+
+
+def _bucle(monkeypatch, pasos, descripcion="Veo VS Code con un error de sintaxis en la línea 3."):
+    # El bucle (Gemini simulado) pide las herramientas del guion y luego responde;
+    # la llamada de visión (con inline_data) recibe la descripción.
+    guion = list(pasos)
+
+    def _post(url, cuerpo, timeout=None, **kw):
+        if any("inline_data" in p for c in cuerpo["contents"] for p in c["parts"]):
+            return {"candidates": [{"content": {"parts": [{"text": descripcion}]}}]}
+        paso = guion.pop(0)
+        if isinstance(paso, tuple):
+            return {"candidates": [{"content": {"role": "model", "parts": [
+                {"functionCall": {"name": paso[0], "args": paso[1]}, "thoughtSignature": "f"}]}}]}
+        return {"candidates": [{"content": {"role": "model", "parts": [{"text": paso}]}}]}
+
+    _sin_memoria(monkeypatch)
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+
+
+def test_el_bucle_mira_la_pantalla_cuando_se_pide(monkeypatch):
+    veces = _capturas(monkeypatch, "capturar_pantalla")
+    _bucle(monkeypatch, [("ver_pantalla", {"pregunta": "qué error muestra"}),
+                         "Es un error de sintaxis en la línea 3."])
+    assert main.process_message("lee este error") == "Es un error de sintaxis en la línea 3."
+    assert len(veces) == 1
+    assert ojos.turno["mensaje"] == ""  # el permiso termina con el turno
+
+
+def test_pregunta_general_no_captura_aunque_el_modelo_lo_pida(monkeypatch):
+    pantalla = _capturas(monkeypatch, "capturar_pantalla")
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _bucle(monkeypatch, [("ver_pantalla", {}), ("ver_camara", {}),
+                         "Simón Bolívar fue un líder de la independencia."])
+    assert main.process_message("quien fue simon bolivar").startswith("Simón Bolívar")
+    assert pantalla == camara == []
+
+
+def test_ojos_en_el_registro_del_cerebro(monkeypatch):
+    assert {"ver_pantalla", "ver_camara"} <= agente.HERRAMIENTAS_PERMITIDAS
+    assert {"ver_pantalla", "ver_camara"} <= set(main.EJECUTORES_LLM)
+    descripciones = {d["nombre"]: d["descripcion"] for d in cerebro.DEFINICIONES_HERRAMIENTAS}
+    assert "SOLO si David pide" in descripciones["ver_pantalla"]
+    assert "SOLO si David pide" in descripciones["ver_camara"]
+    assert "nunca identifica personas" in descripciones["ver_camara"]
+    # SOLO_DESPACHADOR no se toca: la captura a archivo sigue en el despachador.
+    assert main.cmd_captura in main.SOLO_DESPACHADOR

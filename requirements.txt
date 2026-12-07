@@ -11,3 +11,5 @@ sounddevice
 # audioop-lts lo repone; el marcador lo instala solo en 3.13+.
 audioop-lts; python_version >= "3.13"
 python-dotenv
+# Fase 15: un fotograma de la cámara (sin GUI: Casper no abre ventanas de OpenCV).
+opencv-python-headless

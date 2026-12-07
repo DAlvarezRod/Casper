@@ -235,9 +235,10 @@ def test_herramientas_excluidas_no_estan_en_el_bucle():
     assert nombres == agente.HERRAMIENTAS_PERMITIDAS
     # Fase 13: las 24 de siempre + exactamente las de los conectores, nada más.
     # Fase 14: + investigar (una sola herramienta nueva).
+    # Fase 15: + ver_pantalla y ver_camara (dos nuevas, nada más).
     import conectores
-    assert len(nombres) == 24 + len(conectores.definiciones()) + 1
-    assert "investigar" in nombres
+    assert len(nombres) == 24 + len(conectores.definiciones()) + 1 + 2
+    assert {"investigar", "ver_pantalla", "ver_camara"} <= nombres
     assert not nombres & EXCLUIDAS
     assert not {t["function"]["name"] for t in agente._HERRAMIENTAS_OLLAMA} & EXCLUIDAS
 
@@ -596,5 +597,6 @@ def test_nemotron_recibe_todas_las_herramientas_del_bucle(monkeypatch):
     assert nemotron == gemini == agente.HERRAMIENTAS_PERMITIDAS
     assert {d["nombre"] for d in conectores.definiciones()} <= nemotron
     assert {"investigar", "wikipedia", "correo_leer", "calendario_eventos",
-            "musica_reproducir", "github_issues", "drive_leer"} <= nemotron
-    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 43
+            "musica_reproducir", "github_issues", "drive_leer",
+            "ver_pantalla", "ver_camara"} <= nemotron  # Fase 15
+    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 45

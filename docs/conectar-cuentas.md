@@ -210,3 +210,34 @@ las herramientas de ese turno: si leyó tu correo o tu calendario, esos
 datos personales pasan por NVIDIA. Por eso Nemotron es escalada y
 respaldo, no el cerebro por defecto. Si no quieres eso, deja
 `NVIDIA_API_KEY` vacío.
+
+## 6. Ojos: pantalla y cámara (Fase 15)
+
+Casper puede mirar tu pantalla (`ver_pantalla`) o tomar un fotograma de la
+cámara (`ver_camara`) y responder sobre lo que ve: "qué hay en mi
+pantalla", "lee este error", "qué se ve en la cámara". No hace falta
+ninguna clave nueva: la imagen va a Gemini, con la misma `GEMINI_API_KEY`.
+
+Requisitos: `CASPER_LLM=gemini` (con Ollama no puede ver: el modelo local
+solo entiende texto, y Casper te lo dice en vez de inventar) y, para la
+cámara, `pip install -r requirements.txt` (instala
+`opencv-python-headless`).
+
+**Privacidad, en claro.**
+
+- Casper **solo** mira si se lo pides en ese mensaje, con palabras como
+  "pantalla", "ventana", "este error", "cámara" o "webcam". Una pregunta
+  general no captura nada, aunque el modelo intente usar la herramienta:
+  el código se lo niega.
+- Nunca captura por su cuenta: ni en segundo plano, ni en temporizadores,
+  ni en recordatorios.
+- La cámara toma **un** fotograma por petición y se apaga enseguida. Nunca
+  vídeo, nunca grabación. No identifica a nadie por su nombre.
+- Las capturas **no se guardan**: viven en memoria, se envían al modelo y
+  se descartan. Solo si pides guardarla ("mira mi pantalla y guarda la
+  captura") se escribe un archivo en `capturas/` (fuera de git) y Casper te
+  dice la ruta.
+- **La imagen viaja a Google**, igual que todo lo que procesa el cerebro
+  por defecto (Gemini). Si en tu pantalla hay algo que no quieres enviar,
+  no le pidas que la mire. Nemotron (sección 5) no recibe la imagen, solo
+  la descripción en texto si es él quien está respondiendo ese turno.

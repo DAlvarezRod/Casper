@@ -100,6 +100,21 @@ DEFINICIONES_HERRAMIENTAS = [
                  {"cantidad": _numero("Cantidad a convertir."),
                   "origen": _texto("Código de la moneda origen: usd, cop, eur..."),
                   "destino": _texto("Código de la moneda destino: usd, cop, eur...")}, ["cantidad", "origen", "destino"]),
+    # Fase 15: ojos (ojos.py). La imagen viaja a Google (Gemini) y no se guarda.
+    _herramienta("ver_pantalla", "Captura la pantalla principal y la mira para responder una "
+                 "pregunta sobre ella (qué hay, leer un texto, qué error muestra). Úsala SOLO "
+                 "si David pide explícitamente en este mensaje que mires su pantalla; nunca "
+                 "por tu cuenta ni para preguntas generales. La captura no se guarda.",
+                 {"pregunta": _texto("Qué quiere saber David de su pantalla."),
+                  "guardar": {"type": "boolean", "description": "true SOLO si David pidió "
+                              "guardar la captura; entonces dile la ruta del archivo."}}),
+    _herramienta("ver_camara", "Toma UN fotograma de la cámara y lo describe en términos "
+                 "generales (nunca vídeo ni grabación; nunca identifica personas por nombre). "
+                 "Úsala SOLO si David pide explícitamente en este mensaje que mires la "
+                 "cámara; nunca por tu cuenta. El fotograma no se guarda.",
+                 {"pregunta": _texto("Qué quiere saber David de lo que ve la cámara."),
+                  "guardar": {"type": "boolean", "description": "true SOLO si David pidió "
+                              "guardar el fotograma; entonces dile la ruta del archivo."}}),
 ]
 # Fase 13: las herramientas de los conectores (Gmail, Calendar, Drive,
 # Spotify, GitHub) entran al mismo registro. Las de escritura nunca actúan
