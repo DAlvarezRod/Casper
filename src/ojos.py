@@ -13,6 +13,11 @@
 #   descarta. Solo con guardar=True se escribe un archivo, y se dice la ruta.
 # - Cámara: UN fotograma por petición. Nunca vídeo, nunca grabación.
 # - No se identifica a nadie por nombre (decisión aparte, para otra fase).
+# - La visión es SOLO de Gemini. Los bytes de la imagen nunca van a
+#   Nemotron/NVIDIA (su nivel gratis registra entradas y salidas), ni en
+#   escalada ni en respaldo: aunque sea Nemotron quien pide la herramienta,
+#   aquí se mira con Gemini y al bucle solo vuelve la descripción en texto.
+#   Si Gemini no está, se dice; la imagen no se manda a ningún otro modelo.
 import base64
 import io
 import os
@@ -92,7 +97,7 @@ def _describir(imagen, pregunta):
               "contents": [{"role": "user", "parts": [
                   {"text": pregunta or "¿Qué se ve en esta imagen?"},
                   {"inline_data": {"mime_type": "image/jpeg", "data": _a_jpeg(imagen)}}]}]}
-    datos = cerebro.llamar_gemini(cuerpo)
+    datos = cerebro.llamar_gemini(cuerpo)  # solo Gemini: nunca llamar_nemotron con imágenes
     candidatos = datos.get("candidates") or []
     partes = ((candidatos[0].get("content") or {}).get("parts") or []) if candidatos else []
     return "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
@@ -106,6 +111,9 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
         # Ollama es solo texto: no hay imagen que mirar, y no se inventa.
         return (f"ERROR: no puedo ver la {que} con el cerebro local (Ollama solo entiende "
                 "texto). Para ver, cambia a Gemini: CASPER_LLM=gemini en el .env.")
+    if not os.environ.get("GEMINI_API_KEY"):
+        return (f"ERROR: no puedo ver la {que}: la visión solo usa Gemini y falta "
+                "GEMINI_API_KEY. Por privacidad la imagen no se envía a otro modelo.")
     try:
         imagen = capturar()
     except Exception as e:
@@ -114,7 +122,9 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
     try:
         descripcion = _describir(imagen, pregunta)
     except WebError as e:
-        descripcion = f"ERROR: tomé la {que} pero el modelo de visión no respondió: {e}"
+        descripcion = (f"ERROR: tomé la {que} pero Gemini, el único modelo que la mira, no "
+                       f"respondió ({e}). Por privacidad la imagen no se envía a otro modelo "
+                       "y ya se descartó.")
     if not descripcion:
         descripcion = f"ERROR: tomé la {que} pero el modelo no devolvió ninguna descripción."
     return descripcion + (f"\n(Captura guardada en {ruta})" if ruta else "")

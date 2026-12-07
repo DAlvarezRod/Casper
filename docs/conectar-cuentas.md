@@ -239,5 +239,10 @@ cámara, `pip install -r requirements.txt` (instala
   dice la ruta.
 - **La imagen viaja a Google**, igual que todo lo que procesa el cerebro
   por defecto (Gemini). Si en tu pantalla hay algo que no quieres enviar,
-  no le pidas que la mire. Nemotron (sección 5) no recibe la imagen, solo
-  la descripción en texto si es él quien está respondiendo ese turno.
+  no le pidas que la mire.
+- **La visión es solo de Gemini.** La imagen nunca va a Nemotron/NVIDIA
+  (sección 5), ni cuando escala ni cuando hace de respaldo, porque su
+  nivel gratis registra entradas y salidas. Si es Nemotron quien responde
+  ese turno, la herramienta mira con Gemini por dentro y a Nemotron solo le
+  llega la descripción en texto. Si Gemini no está disponible, Casper te
+  dice que no puede ver ahora: no manda la imagen a otro modelo.

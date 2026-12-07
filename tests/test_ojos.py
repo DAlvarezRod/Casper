@@ -135,7 +135,8 @@ def test_fallo_del_modelo_de_vision_se_dice(monkeypatch):
     _capturas(monkeypatch, "capturar_pantalla")
     _pide(monkeypatch, "lee el texto de mi pantalla")
     resultado = ojos.ver_pantalla("lee el texto")
-    assert resultado.startswith("ERROR: tomé la pantalla pero el modelo de visión no respondió")
+    assert resultado.startswith("ERROR: tomé la pantalla pero Gemini")
+    assert "no se envía a otro modelo" in resultado
 
 
 def test_modelo_sin_descripcion_no_se_rellena(monkeypatch):
@@ -249,3 +250,91 @@ def test_ojos_en_el_registro_del_cerebro(monkeypatch):
     assert "nunca identifica personas" in descripciones["ver_camara"]
     # SOLO_DESPACHADOR no se toca: la captura a archivo sigue en el despachador.
     assert main.cmd_captura in main.SOLO_DESPACHADOR
+
+
+# --- La visión es solo de Gemini: la imagen nunca va a Nemotron/NVIDIA ---
+
+def _gemini_y_nemotron(monkeypatch, gemini_bucle, gemini_vision, nemotron):
+    # Gemini (bucle y visión) y Nemotron de mentira. Devuelve todo lo enviado
+    # como (destino, cuerpo serializado) para buscar la imagen en cualquier parte.
+    import json
+    enviadas = []
+    guion_n, guion_g = list(nemotron), list(gemini_bucle)
+
+    def _post(url, cuerpo, headers=None, timeout=None):
+        destino = "nvidia" if "nvidia.com" in url else "gemini"
+        enviadas.append((destino, json.dumps(cuerpo, ensure_ascii=False)))
+        if destino == "nvidia":
+            r = guion_n.pop(0)
+        elif any("inline_data" in p for c in cuerpo["contents"] for p in c["parts"]):
+            r = gemini_vision
+        else:
+            r = guion_g.pop(0) if len(guion_g) > 1 else guion_g[0]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    _sin_memoria(monkeypatch)
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-prueba")
+    return enviadas
+
+
+def _nemo_pide(nombre):
+    return {"choices": [{"message": {"content": None, "tool_calls": [
+        {"id": "a", "type": "function", "function": {"name": nombre, "arguments": "{}"}}]}}]}
+
+
+def _nemo_dice(texto):
+    return {"choices": [{"message": {"content": texto}}]}
+
+
+def _llamada_gemini(nombre):
+    return {"candidates": [{"content": {"role": "model", "parts": [
+        {"functionCall": {"name": nombre, "args": {}}, "thoughtSignature": "f"}]}}]}
+
+
+def _jpeg_de(enviadas):
+    return [c for d, c in enviadas if "inline_data" in c]
+
+
+def test_nemotron_en_escalada_pide_la_pantalla_y_solo_recibe_texto(monkeypatch):
+    _capturas(monkeypatch, "capturar_pantalla")
+    enviadas = _gemini_y_nemotron(
+        monkeypatch,
+        gemini_bucle=[_llamada_gemini("hora"), _llamada_gemini("fecha")],  # 2 pasos: escala
+        gemini_vision={"candidates": [{"content": {"parts": [{"text": "Veo un error en rojo."}]}}]},
+        nemotron=[_nemo_pide("ver_pantalla"), _nemo_dice("Tu pantalla muestra un error en rojo.")])
+    assert main.process_message("mira mi pantalla y dime la hora y la fecha") == \
+        "Tu pantalla muestra un error en rojo."
+    imagenes = _jpeg_de(enviadas)
+    assert len(imagenes) == 1  # la imagen salió una vez...
+    assert [d for d, c in enviadas if "inline_data" in c] == ["gemini"]  # ...y solo a Gemini
+    a_nvidia = [c for d, c in enviadas if d == "nvidia"]
+    assert len(a_nvidia) == 2 and not any("inline_data" in c or "image/jpeg" in c for c in a_nvidia)
+    assert "Veo un error en rojo." in a_nvidia[-1]  # Nemotron recibe la descripción en texto
+
+
+def test_en_respaldo_sin_gemini_la_imagen_no_va_a_nvidia(monkeypatch):
+    sin_red = WebError("No hay conexión a internet o el servicio no responde.")
+    _capturas(monkeypatch, "capturar_camara")
+    enviadas = _gemini_y_nemotron(
+        monkeypatch, gemini_bucle=[sin_red], gemini_vision=sin_red,
+        nemotron=[_nemo_pide("ver_camara"), _nemo_dice("Ahora no puedo ver la cámara.")])
+    assert main.process_message("que se ve en la camara") == "Ahora no puedo ver la cámara."
+    a_nvidia = [c for d, c in enviadas if d == "nvidia"]
+    assert not any("inline_data" in c or "image/jpeg" in c for c in a_nvidia)
+    # La imagen solo intentó ir a Gemini; a Nemotron le llegó el aviso honesto.
+    assert {d for d, c in enviadas if "inline_data" in c} == {"gemini"}
+    assert "único modelo que la mira" in a_nvidia[-1] and "no se envía a otro modelo" in a_nvidia[-1]
+
+
+def test_sin_clave_de_gemini_no_captura_ni_manda_nada(monkeypatch):
+    veces = _capturas(monkeypatch, "capturar_pantalla")
+    enviadas = _gemini_y_nemotron(monkeypatch, [_llamada_gemini("hora")], None, [])
+    monkeypatch.delenv("GEMINI_API_KEY")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    resultado = ojos.ver_pantalla()
+    assert "la visión solo usa Gemini" in resultado and veces == [] and enviadas == []
