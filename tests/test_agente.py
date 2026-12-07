@@ -583,3 +583,18 @@ def test_sin_clave_gemini_caido_no_toca_nemotron(monkeypatch):
     assert main.process_message("fecha").startswith("Hoy es")
     assert all(q == "gemini" for q, *_ in llamadas)
     assert main._cortocircuito["desde"] == 1000.0
+
+
+def test_nemotron_recibe_todas_las_herramientas_del_bucle(monkeypatch):
+    # Las base, las de los conectores (Fase 13) e investigar (Fase 14): las
+    # mismas que Gemini, nada menos.
+    import conectores
+    llamadas = _red(monkeypatch, [SIN_RED], [_nemo_texto("hola")])
+    agente.pensar("hola", _ejecutores([]), USUARIO)
+    nemotron = {t["function"]["name"] for t in llamadas[-1][2]["tools"]}
+    gemini = {f["name"] for f in agente._HERRAMIENTAS_GEMINI[0]["functionDeclarations"]}
+    assert nemotron == gemini == agente.HERRAMIENTAS_PERMITIDAS
+    assert {d["nombre"] for d in conectores.definiciones()} <= nemotron
+    assert {"investigar", "wikipedia", "correo_leer", "calendario_eventos",
+            "musica_reproducir", "github_issues", "drive_leer"} <= nemotron
+    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 43
