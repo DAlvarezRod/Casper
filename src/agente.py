@@ -18,6 +18,7 @@
 import json
 import os
 import sys
+import time
 
 import cerebro
 
@@ -25,6 +26,7 @@ MAX_PASOS = 5
 # Escalada: si tras 2 herramientas el turno sigue abierto (es un plan de
 # verdad, no una consulta simple), lo que queda corre en el modelo Pro.
 PASOS_ANTES_DE_PRO = 2
+PAUSA_503 = 2  # s antes de reintentar cuando Gemini está saturado (HTTP 503)
 MAX_FALLOS_POR_HERRAMIENTA = 2  # el original + un reintento
 
 # Las mismas herramientas del cerebro, nada más.
@@ -207,22 +209,32 @@ class _Gemini:
 
     def _base(self, cuerpo, base, final):
         # El modelo base (Flash-Lite), con Nemotron de respaldo si Gemini no
-        # está o agotó la cuota del día. Si Nemotron también falla, sube el
-        # error ORIGINAL de Gemini: main decide como siempre (cortocircuito,
-        # despachador, mensaje de cuota).
+        # está, agotó la cuota del día o sigue saturado (503) tras un
+        # reintento. Si Nemotron también falla, sube el error ORIGINAL de
+        # Gemini: main decide como siempre (cortocircuito, despachador, cuota).
         try:
             return cerebro.llamar_gemini(cuerpo, base), base
         except cerebro.WebError as e:
-            if not os.environ.get("NVIDIA_API_KEY") or not _gemini_no_sirve_hoy(e):
-                raise
-            nemotron = cerebro.modelo_nemotron()
-            _debug(f"{base} falló ({str(e)[:60]}...); respaldo en {nemotron}")
+            error = e
+        if "HTTP 503" in str(error):
+            # Gemini saturado ("alta demanda"): suele pasar en segundos.
+            _debug(f"{base} saturado (503); reintento en {PAUSA_503} s")
+            time.sleep(PAUSA_503)
             try:
-                datos = self._llamar(cuerpo, nemotron, final)
-            except cerebro.WebError:
-                raise e
-            self.gemini_caido = True
-            return datos, nemotron
+                return cerebro.llamar_gemini(cuerpo, base), base
+            except cerebro.WebError as e:
+                error = e
+        sirve = _gemini_no_sirve_hoy(error) or "HTTP 503" in str(error)
+        if not os.environ.get("NVIDIA_API_KEY") or not sirve:
+            raise error
+        nemotron = cerebro.modelo_nemotron()
+        _debug(f"{base} falló ({str(error)[:60]}...); respaldo en {nemotron}")
+        try:
+            datos = self._llamar(cuerpo, nemotron, final)
+        except cerebro.WebError:
+            raise error
+        self.gemini_caido = True
+        return datos, nemotron
 
     def agregar_resultados(self, resultados):
         # Una respuesta por llamada, en el mismo orden en que se pidieron.

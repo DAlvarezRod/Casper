@@ -396,3 +396,21 @@ def test_las_frases_de_la_descripcion_pasan_el_filtro_del_codigo():
     assert "lee este error" in frases and len(frases) >= 4
     for frase in frases:
         assert ojos._PIDE_PANTALLA.search(main.normalize_text(frase)), frase
+
+
+def test_la_vision_tiene_prohibido_transcribir_credenciales(monkeypatch):
+    # Hallazgo de la prueba en vivo: con un Contraseñas.txt abierto, la visión
+    # transcribió una cadena que parecía una credencial. La regla va en CADA
+    # petición de visión (pantalla y cámara) como instrucción del sistema.
+    recibidas = _vision(monkeypatch)
+    _capturas(monkeypatch, "capturar_pantalla")
+    _capturas(monkeypatch, "capturar_camara")
+    _pide(monkeypatch, "lee todo el texto de mi pantalla y mira la camara")
+    ojos.ver_pantalla("lee todo el texto")
+    ojos.ver_camara()
+    assert len(recibidas) == 2
+    for _, cuerpo in recibidas:
+        sistema = cuerpo["system_instruction"]["parts"][0]["text"]
+        assert "NUNCA transcribas contraseñas, claves, tokens" in sistema
+        assert "aunque te pidan leer todo el texto" in sistema
+        assert "hay credenciales visibles en tu pantalla" in sistema

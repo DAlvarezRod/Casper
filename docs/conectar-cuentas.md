@@ -237,9 +237,22 @@ cámara, `pip install -r requirements.txt` (instala
   se descartan. Solo si pides guardarla ("mira mi pantalla y guarda la
   captura") se escribe un archivo en `capturas/` (fuera de git) y Casper te
   dice la ruta.
+- **La captura incluye TODO lo visible** en la pantalla principal, no solo
+  la ventana de la que preguntas: otras ventanas, notificaciones, archivos
+  abiertos, pestañas. Antes de decir "mira mi pantalla", cierra o minimiza
+  lo que no quieras enviar (por ejemplo, un archivo de contraseñas).
 - **La imagen viaja a Google**, igual que todo lo que procesa el cerebro
-  por defecto (Gemini). Si en tu pantalla hay algo que no quieres enviar,
-  no le pidas que la mire.
+  por defecto (Gemini). En el **plan gratis** de la API de Gemini, Google
+  puede usar lo que le envías (imágenes incluidas) para mejorar sus
+  productos, y revisores humanos pueden leerlo. Así lo dicen los términos
+  de la API revisados (versiones de abril a octubre de 2025); compruébalo en
+  <https://ai.google.dev/gemini-api/terms> antes de confiar en ello. Solo
+  con facturación activa (plan de pago) Google dice no usarlo.
+- **Credenciales:** Casper tiene la instrucción de no transcribir
+  contraseñas, claves ni tokens que vea; si los hay, te avisa de que hay
+  credenciales visibles sin repetirlas. Es una instrucción al modelo, no
+  una garantía, y la imagen ya habrá llegado a Google: lo único seguro es
+  que no estén en pantalla.
 - **La visión es solo de Gemini.** La imagen nunca va a Nemotron/NVIDIA
   (sección 5), ni cuando escala ni cuando hace de respaldo, porque su
   nivel gratis registra entradas y salidas. Si es Nemotron quien responde

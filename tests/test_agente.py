@@ -600,3 +600,51 @@ def test_nemotron_recibe_todas_las_herramientas_del_bucle(monkeypatch):
             "musica_reproducir", "github_issues", "drive_leer",
             "ver_pantalla", "ver_camara"} <= nemotron  # Fase 15
     assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 45
+
+
+# --- Gemini saturado (HTTP 503): un reintento y, si persiste, Nemotron ---
+
+SATURADO = WebError('El servicio devolvió un error (HTTP 503). Detalle: "status": "UNAVAILABLE"')
+
+
+def _pausas(monkeypatch):
+    # Sin esperas reales: se anota cuánto habría dormido.
+    dormido = []
+    monkeypatch.setattr(agente.time, "sleep", dormido.append)
+    return dormido
+
+
+def test_503_una_vez_se_reintenta_y_responde_gemini(monkeypatch):
+    _sin_memoria(monkeypatch)
+    dormido = _pausas(monkeypatch)
+    llamadas = _red(monkeypatch, [SATURADO, _texto("Hola, David.")], [_nemo_texto("no debería")])
+    assert main.process_message("hola") == "Hola, David."
+    assert [q for q, *_ in llamadas] == ["gemini", "gemini"]
+    assert dormido == [agente.PAUSA_503]  # una pausa corta, una sola vez
+
+
+def test_503_persistente_con_clave_responde_nemotron(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    dormido = _pausas(monkeypatch)
+    llamadas = _red(monkeypatch, [SATURADO], [_nemo_texto("Hola, David (Nemotron).")])
+    assert main.process_message("hola") == "Hola, David (Nemotron)."
+    assert [q for q, *_ in llamadas] == ["gemini", "gemini", "nemotron"]
+    assert len(dormido) == 1 and main._cortocircuito["desde"] is None
+
+
+def test_503_persistente_sin_clave_cae_al_despachador_como_hoy(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    _pausas(monkeypatch)
+    llamadas = _red(monkeypatch, [SATURADO], [_nemo_texto("no debería")], clave=False)
+    assert main.process_message("fecha").startswith("Hoy es")
+    assert [q for q, *_ in llamadas] == ["gemini", "gemini"]  # un reintento, no más
+    assert main._cortocircuito["desde"] is None  # un 503 es HTTP: no abre el cortocircuito
+
+
+def test_503_persistente_y_nemotron_caido_sube_el_503_original(monkeypatch):
+    _pausas(monkeypatch)
+    _red(monkeypatch, [SATURADO], [WebError("El servicio devolvió un error (HTTP 500).")])
+    with pytest.raises(WebError, match="HTTP 503"):
+        agente.pensar("hola", _ejecutores([]), USUARIO)
