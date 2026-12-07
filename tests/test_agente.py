@@ -2,6 +2,9 @@
 # cerebro.post_json se reemplaza por respuestas guionizadas, y el
 # conftest ya bloquea la red por si alguna prueba se olvida de hacerlo.
 import copy
+import json
+
+import pytest
 
 import agente
 import cerebro
@@ -425,3 +428,158 @@ def test_429_y_errores_que_no_son_de_red_no_abren_el_cortocircuito(monkeypatch):
     monkeypatch.setattr(agente, "pensar", _roto)
     assert main.process_message("fecha").startswith("Hoy es")
     assert main._cortocircuito["desde"] is None
+
+
+# --- Nemotron (NVIDIA): escalada y respaldo del cerebro por niveles ---
+
+NEMO = "nvidia/nemotron-3-ultra-550b-a55b"
+
+
+def _nemo_llamada(nombre, args):
+    # Formato OpenAI: los argumentos llegan como texto JSON.
+    return {"choices": [{"message": {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "x1", "type": "function",
+         "function": {"name": nombre, "arguments": json.dumps(args)}}]}}]}
+
+
+def _nemo_texto(t):
+    return {"choices": [{"message": {"role": "assistant", "content": t}}]}
+
+
+def _red(monkeypatch, gemini, nemotron, clave=True, pro=None):
+    # Gemini y Nemotron de mentira, cada uno con su guion. Devuelve la lista
+    # de (quién, cuerpo, cabeceras) en el orden en que se llamaron.
+    llamadas, guiones = [], {"gemini": list(gemini), "nemotron": list(nemotron)}
+
+    def _post(url, cuerpo, headers=None, timeout=None):
+        quien = "nemotron" if "nvidia.com" in url else "gemini"
+        modelo = cuerpo.get("model") if quien == "nemotron" else url.split("/models/")[1].split(":")[0]
+        llamadas.append((quien, modelo, copy.deepcopy(cuerpo), headers))
+        guion = guiones[quien]
+        r = guion.pop(0) if len(guion) > 1 else guion[0]
+        if isinstance(r, Exception):
+            raise r
+        return r
+
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    if clave:
+        monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-prueba")
+    if pro:
+        monkeypatch.setenv("GEMINI_MODEL_PRO", pro)
+    return llamadas
+
+
+SIN_RED = WebError("No hay conexión a internet o el servicio no responde.")
+CUOTA_DIA = WebError("El servicio devolvió un error (HTTP 429). Detalle: GenerateRequestsPerDayPerProject")
+
+
+def test_regla_de_escalada_con_nemotron():
+    assert agente.modelo_para(2, {"GEMINI_MODEL_PRO": "pro", "NVIDIA_API_KEY": "k"}) == "pro"
+    assert agente.modelo_para(2, {"NVIDIA_API_KEY": "k"}) == NEMO
+    assert agente.modelo_para(1, {"NVIDIA_API_KEY": "k"}) == "gemini-3.5-flash-lite"
+    assert agente.modelo_para(2, {}) == "gemini-3.5-flash-lite"
+
+
+def test_nemotron_interpreta_tool_calls_y_recibe_el_historial_en_formato_openai(monkeypatch):
+    registro = []
+    llamadas = _red(monkeypatch, [_llamada("ver_notas"), _llamada("ver_tareas")],
+                    [_nemo_llamada("nota", {"texto": "plan de física"}), _nemo_texto("Listo, David.")])
+    assert agente.pensar("plan", _ejecutores(registro), USUARIO) == "Listo, David."
+    assert [(q, m) for q, m, _, _ in llamadas] == [
+        ("gemini", "gemini-3.5-flash-lite"), ("gemini", "gemini-3.5-flash-lite"),
+        ("nemotron", NEMO), ("nemotron", NEMO)]
+    # El tool_call de Nemotron se ejecutó con sus argumentos ya convertidos.
+    assert registro[-1] == ("nota", {"texto": "plan de física"})
+    _, _, cuerpo, cabeceras = llamadas[2]
+    assert cabeceras == {"Authorization": "Bearer nvapi-prueba"}
+    assert cuerpo["chat_template_kwargs"] == {"enable_thinking": False}
+    nombres = {t["function"]["name"] for t in cuerpo["tools"]}
+    assert nombres == agente.HERRAMIENTAS_PERMITIDAS and not nombres & EXCLUIDAS
+    roles = [m["role"] for m in cuerpo["messages"]]
+    assert roles == ["system", "user", "assistant", "tool", "assistant", "tool"]
+    assert cuerpo["messages"][3]["content"] == "1. Física: repasar cinemática"
+    ids = [m["tool_calls"][0]["id"] for m in cuerpo["messages"] if m.get("tool_calls")]
+    assert ids == [m["tool_call_id"] for m in cuerpo["messages"] if m["role"] == "tool"]
+    # El paso siguiente lleva la respuesta de la herramienta con su id.
+    ultimo = llamadas[3][2]["messages"]
+    assert ultimo[-2]["tool_calls"][0]["function"]["name"] == "nota"
+    assert ultimo[-1] == {"role": "tool", "tool_call_id": ultimo[-2]["tool_calls"][0]["id"],
+                          "content": "Nota guardada: plan de física"}
+
+
+def test_nemotron_con_razonamiento_encendido(monkeypatch):
+    monkeypatch.setenv("NEMOTRON_THINKING", "1")
+    llamadas = _red(monkeypatch, [SIN_RED], [_nemo_texto("hola")])
+    agente.pensar("hola", _ejecutores([]), USUARIO)
+    assert llamadas[-1][2]["chat_template_kwargs"] == {"enable_thinking": True}
+
+
+def test_con_pro_puesto_escala_a_pro_y_no_a_nemotron(monkeypatch):
+    llamadas = _red(monkeypatch, [_llamada("ver_notas"), _llamada("ver_tareas"), _texto("ok")],
+                    [_nemo_texto("no debería")], pro="gemini-3.1-pro-preview")
+    assert agente.pensar("plan", _ejecutores([]), USUARIO) == "ok"
+    assert [m for _, m, _, _ in llamadas][-1] == "gemini-3.1-pro-preview"
+    assert all(q == "gemini" for q, *_ in llamadas)
+
+
+def test_sin_clave_no_escala_y_todo_va_en_flash_lite(monkeypatch):
+    llamadas = _red(monkeypatch, [_llamada("ver_notas"), _llamada("ver_tareas"), _texto("ok")],
+                    [_nemo_texto("no debería")], clave=False)
+    assert agente.pensar("plan", _ejecutores([]), USUARIO) == "ok"
+    assert {m for _, m, _, _ in llamadas} == {"gemini-3.5-flash-lite"}
+
+
+def test_nemotron_falla_al_escalar_y_el_turno_sigue_en_flash_lite(monkeypatch):
+    llamadas = _red(monkeypatch, [_llamada("ver_notas"), _llamada("ver_tareas"),
+                                  _llamada("hora"), _texto("listo")], [SIN_RED])
+    assert agente.pensar("plan", _ejecutores([]), USUARIO) == "listo"
+    quienes = [q for q, *_ in llamadas]
+    assert quienes == ["gemini", "gemini", "nemotron", "gemini", "gemini"]  # una sola vez
+
+
+def test_gemini_sin_red_responde_nemotron_y_no_el_despachador(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _red(monkeypatch, [SIN_RED], [_nemo_texto("Hoy es lunes, David (desde Nemotron).")])
+    assert main.process_message("fecha") == "Hoy es lunes, David (desde Nemotron)."
+    assert main._cortocircuito["desde"] is None  # Nemotron respondió: no se abre
+
+
+def test_cuota_diaria_agotada_responde_nemotron(monkeypatch):
+    _sin_memoria(monkeypatch)
+    llamadas = _red(monkeypatch, [CUOTA_DIA], [_nemo_llamada("hora", {}), _nemo_texto("Son las 10:00.")])
+    assert main.process_message("que hora es") == "Son las 10:00."
+    assert [q for q, *_ in llamadas] == ["gemini", "nemotron", "nemotron"]  # no vuelve a Gemini
+
+
+def test_429_por_minuto_no_usa_nemotron(monkeypatch):
+    _sin_memoria(monkeypatch)
+    llamadas = _red(monkeypatch, [WebError("HTTP 429 PerMinute")], [_nemo_texto("no debería")])
+    assert main.process_message("fecha").startswith("Hoy es")
+    assert all(q == "gemini" for q, *_ in llamadas)
+
+
+def test_ambos_caen_responde_el_despachador_y_se_abre_el_cortocircuito(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    _red(monkeypatch, [SIN_RED], [WebError("El servicio devolvió un error (HTTP 503).")])
+    assert main.process_message("fecha").startswith("Hoy es")
+    # El error que decide es el de Gemini (sin red): el cortocircuito se abre igual que hoy.
+    assert main._cortocircuito["desde"] == 1000.0
+
+
+def test_cuota_diaria_y_nemotron_caido_cae_como_hoy(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _red(monkeypatch, [CUOTA_DIA], [SIN_RED])
+    with pytest.raises(WebError, match="PerDay"):
+        agente.pensar("hola", _ejecutores([]), USUARIO)  # sube el 429 original de Gemini
+
+
+def test_sin_clave_gemini_caido_no_toca_nemotron(monkeypatch):
+    _sin_memoria(monkeypatch)
+    _reloj_falso(monkeypatch)
+    llamadas = _red(monkeypatch, [SIN_RED], [_nemo_texto("no debería")], clave=False)
+    assert main.process_message("fecha").startswith("Hoy es")
+    assert all(q == "gemini" for q, *_ in llamadas)
+    assert main._cortocircuito["desde"] == 1000.0

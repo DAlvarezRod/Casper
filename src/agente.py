@@ -15,6 +15,7 @@
 # Ciclo: planificar -> actuar -> observar, como máximo MAX_PASOS
 # herramientas por turno. Al agotar el presupuesto, Casper responde con
 # lo que tenga: nunca se queda callado ni entra en bucle.
+import json
 import os
 import sys
 
@@ -75,12 +76,77 @@ def _debug(texto):
 
 def modelo_para(pasos, env=None):
     # Regla de escalada, pura y testeable: a partir del tercer paso (ya se
-    # usaron 2 herramientas y no terminó) va Pro, solo si está configurado.
+    # usaron 2 herramientas y no terminó) va Pro si está configurado; si no,
+    # Nemotron si hay NVIDIA_API_KEY; si no, se queda en el modelo base.
     env = os.environ if env is None else env
-    pro = env.get("GEMINI_MODEL_PRO")
-    if pasos >= PASOS_ANTES_DE_PRO and pro:
-        return pro
+    if pasos >= PASOS_ANTES_DE_PRO:
+        if env.get("GEMINI_MODEL_PRO"):
+            return env["GEMINI_MODEL_PRO"]
+        if env.get("NVIDIA_API_KEY"):
+            return env.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
     return env.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+
+
+def _gemini_no_sirve_hoy(error):
+    # Respaldo: Gemini no es alcanzable (sin red, timeout, sin clave: lo que
+    # abre el cortocircuito de main) o agotó la cuota DIARIA. Un 429 por
+    # minuto no cuenta: se espera un minuto y vuelve.
+    texto = str(error)
+    return ("HTTP" not in texto and "JSON" not in texto) or ("429" in texto and "PerDay" in texto)
+
+
+# Gemini 3 valida la firma de cada functionCall del historial; las que
+# escribió Nemotron no tienen, y este es el valor que Google documenta
+# para llamadas que no vienen de Gemini.
+_FIRMA_AJENA = "skip_thought_signature_validator"
+
+
+def _a_openai(sistema, contents):
+    # contents de Gemini -> mensajes estilo OpenAI. La conversación del turno
+    # vive en formato Gemini; Nemotron recibe una traducción en cada paso.
+    mensajes, pendientes = [{"role": "system", "content": sistema}], []
+    for c in contents:
+        partes = c.get("parts") or []
+        texto = "".join(p["text"] for p in partes if p.get("text") and not p.get("thought"))
+        if c.get("role") == "model":
+            m = {"role": "assistant", "content": texto}
+            llamadas = [p["functionCall"] for p in partes if "functionCall" in p]
+            if llamadas:
+                m["tool_calls"] = []
+                for f in llamadas:
+                    pendientes.append(f"llamada{len(pendientes) + 1}")
+                    m["tool_calls"].append({"id": pendientes[-1], "type": "function", "function": {
+                        "name": f.get("name"),
+                        "arguments": json.dumps(f.get("args") or {}, ensure_ascii=False)}})
+            mensajes.append(m)
+            continue
+        # Las respuestas llegan en el mismo orden en que se pidieron.
+        respuestas = [p["functionResponse"] for p in partes if "functionResponse" in p]
+        ids = pendientes[-len(respuestas):] if respuestas else []
+        for i, r in zip(ids, respuestas):
+            mensajes.append({"role": "tool", "tool_call_id": i,
+                             "content": str((r.get("response") or {}).get("resultado", ""))})
+        if texto:
+            mensajes.append({"role": "user", "content": texto})
+    return mensajes
+
+
+def _de_openai(datos):
+    # Respuesta de Nemotron -> el mismo formato que devuelve Gemini.
+    eleccion = (datos.get("choices") or [{}])[0]
+    msg = eleccion.get("message") or {}
+    partes = [{"text": msg["content"]}] if msg.get("content") else []
+    for c in msg.get("tool_calls") or []:
+        f = c.get("function") or {}
+        args = f.get("arguments") or {}
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}")
+            except ValueError:
+                raise cerebro.WebError("Nemotron devolvió argumentos que no son JSON.")
+        partes.append({"functionCall": {"name": f.get("name"), "args": args},
+                       "thoughtSignature": _FIRMA_AJENA})
+    return {"candidates": [{"content": {"role": "model", "parts": partes}}]}
 
 
 class _Gemini:
@@ -89,7 +155,8 @@ class _Gemini:
         _, self.contents = cerebro.a_contents(mensajes)
         self.sistema = {"parts": [{"text": sistema}]}
         self.modelos = []  # qué modelo respondió cada paso (para depurar y probar)
-        self.pro_caido = False  # si Pro falla una vez, el resto del turno no lo reintenta
+        self.pro_caido = False  # si la escalada (Pro o Nemotron) falla una vez, no se reintenta
+        self.gemini_caido = False  # respaldo activo: el resto del turno va en Nemotron
 
     def preguntar(self, pasos, final):
         cuerpo = {"system_instruction": self.sistema, "contents": self.contents,
@@ -101,15 +168,20 @@ class _Gemini:
             self.contents[-1]["parts"].append({"text": AVISO_PRESUPUESTO})
         base = modelo_para(0)
         modelo = base if self.pro_caido else modelo_para(pasos)
-        try:
-            datos = cerebro.llamar_gemini(cuerpo, modelo)
-        except cerebro.WebError as e:
-            if modelo == base:
-                raise
-            # Pro falló (sin cuota, sin facturación...): el turno sigue en el base.
-            _debug(f"{modelo} falló ({str(e)[:60]}...); sigo con {base}")
-            self.pro_caido, modelo = True, base
-            datos = cerebro.llamar_gemini(cuerpo, modelo)
+        if self.gemini_caido:
+            modelo = cerebro.modelo_nemotron()
+        if modelo == base:
+            datos, modelo = self._base(cuerpo, base, final)
+        else:
+            try:
+                datos = self._llamar(cuerpo, modelo, final)
+            except cerebro.WebError as e:
+                if self.gemini_caido:
+                    raise  # Gemini ya cayó y Nemotron también: no queda nada
+                # La escalada falló (Pro sin cuota, Nemotron caído...): el turno sigue en el base.
+                _debug(f"{modelo} falló ({str(e)[:60]}...); sigo con {base}")
+                self.pro_caido = True
+                datos, modelo = self._base(cuerpo, base, final)
         self.modelos.append(modelo)
         candidatos = datos.get("candidates") or []
         contenido = (candidatos[0].get("content") or {}) if candidatos else {}
@@ -123,6 +195,34 @@ class _Gemini:
         texto = "".join(p.get("text", "") for p in partes
                         if p.get("text") and not p.get("thought"))
         return texto or None, llamadas
+
+    def _llamar(self, cuerpo, modelo, final):
+        if modelo != cerebro.modelo_nemotron():
+            return cerebro.llamar_gemini(cuerpo, modelo)
+        pedido = {"messages": _a_openai(self.sistema["parts"][0]["text"], self.contents),
+                  "tools": _HERRAMIENTAS_OLLAMA}  # mismo formato OpenAI que Ollama
+        if final:
+            pedido["tool_choice"] = "none"
+        return _de_openai(cerebro.llamar_nemotron(pedido))
+
+    def _base(self, cuerpo, base, final):
+        # El modelo base (Flash-Lite), con Nemotron de respaldo si Gemini no
+        # está o agotó la cuota del día. Si Nemotron también falla, sube el
+        # error ORIGINAL de Gemini: main decide como siempre (cortocircuito,
+        # despachador, mensaje de cuota).
+        try:
+            return cerebro.llamar_gemini(cuerpo, base), base
+        except cerebro.WebError as e:
+            if not os.environ.get("NVIDIA_API_KEY") or not _gemini_no_sirve_hoy(e):
+                raise
+            nemotron = cerebro.modelo_nemotron()
+            _debug(f"{base} falló ({str(e)[:60]}...); respaldo en {nemotron}")
+            try:
+                datos = self._llamar(cuerpo, nemotron, final)
+            except cerebro.WebError:
+                raise e
+            self.gemini_caido = True
+            return datos, nemotron
 
     def agregar_resultados(self, resultados):
         # Una respuesta por llamada, en el mismo orden en que se pidieron.

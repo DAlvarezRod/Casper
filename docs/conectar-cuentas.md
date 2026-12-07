@@ -166,3 +166,47 @@ Pasos:
 El `.env` está en `.gitignore`: la clave nunca va a git. Si se acaban los
 créditos del mes, la herramienta lo dice (error HTTP 432) hasta que se
 reinicien el día 1.
+
+## 5. Cerebro de respaldo: Nemotron de NVIDIA
+
+Casper piensa con Gemini Flash-Lite. Nemotron 3 Ultra (NVIDIA, gratis en
+su catálogo de APIs) entra solo en dos casos, y solo si pones la clave:
+
+- **Escalada**: si un turno ya usó 2 herramientas y sigue abierto (un plan
+  de verdad) y `GEMINI_MODEL_PRO` está vacío, los pasos que faltan van a
+  Nemotron. Si `GEMINI_MODEL_PRO` está puesto, manda Pro. Si Nemotron
+  falla, el turno sigue en Flash-Lite.
+- **Respaldo**: si Gemini no responde (sin red, timeout, sin clave) o
+  agotó la cuota del día (429 diario), responde Nemotron en vez del
+  despachador o del "espera hasta medianoche". Solo si Nemotron también
+  falla pasa lo de siempre.
+
+Sin clave no cambia nada.
+
+Pasos:
+
+1. Entra a <https://build.nvidia.com/> e inicia sesión (no pide tarjeta).
+2. Abre el modelo `nemotron-3-ultra-550b-a55b` y pulsa **Get API Key**.
+   La clave empieza por `nvapi-`.
+3. Pégala en el `.env`:
+
+   ```
+   NVIDIA_API_KEY=nvapi-...
+   ```
+
+4. Reinicia Casper. Con `CASPER_DEBUG=1` ves en la consola cuándo responde
+   Nemotron.
+
+Opcional: `NEMOTRON_MODEL` cambia el modelo (por defecto
+`nvidia/nemotron-3-ultra-550b-a55b`) y `NEMOTRON_THINKING=1` enciende el
+razonamiento (piensa antes de responder: mejor en problemas difíciles, pero
+más lento y con llamadas a herramientas menos predecibles). Viene apagado.
+Límite del plan gratis: unas 40 peticiones por minuto.
+
+**Privacidad, en claro.** Los términos de prueba de NVIDIA registran las
+entradas y salidas de la API y pueden usarlas para mejorar sus modelos.
+Cuando Nemotron responde, lo que le pasa Casper incluye los resultados de
+las herramientas de ese turno: si leyó tu correo o tu calendario, esos
+datos personales pasan por NVIDIA. Por eso Nemotron es escalada y
+respaldo, no el cerebro por defecto. Si no quieres eso, deja
+`NVIDIA_API_KEY` vacío.

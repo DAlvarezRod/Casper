@@ -211,6 +211,25 @@ def llamar_gemini(cuerpo, modelo=None):
     return post_json(url, cuerpo, timeout=60)
 
 
+def modelo_nemotron():
+    return os.environ.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+
+
+def llamar_nemotron(cuerpo):
+    # Nemotron en el catálogo gratis de NVIDIA (build.nvidia.com), API
+    # compatible con OpenAI. Es escalada y respaldo del bucle agente, nunca
+    # el cerebro por defecto: los términos de prueba registran lo que pasa.
+    clave = os.environ.get("NVIDIA_API_KEY")
+    if not clave:
+        raise WebError("Falta NVIDIA_API_KEY.")
+    # Razonamiento apagado por defecto: respuestas rápidas y llamadas a
+    # herramientas predecibles. NEMOTRON_THINKING=1 lo enciende.
+    cuerpo = {**cuerpo, "model": modelo_nemotron(), "chat_template_kwargs":
+              {"enable_thinking": os.environ.get("NEMOTRON_THINKING") == "1"}}
+    return post_json("https://integrate.api.nvidia.com/v1/chat/completions", cuerpo,
+                     headers={"Authorization": f"Bearer {clave}"}, timeout=60)
+
+
 def a_contents(mensajes):
     # Mensajes estilo chat -> (sistema, contents) de Gemini. Gemini no acepta
     # "system" dentro de contents: el sistema va aparte y los turnos usan

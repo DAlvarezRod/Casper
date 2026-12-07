@@ -32,7 +32,7 @@ from web import WebError
 _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_PRO",
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
                  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
-                 "TAVILY_API_KEY")
+                 "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING")
 
 
 def _sin_red(*args, **kwargs):
