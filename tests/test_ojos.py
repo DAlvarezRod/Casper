@@ -383,3 +383,16 @@ def test_otros_errores_no_se_reintentan(monkeypatch):
                                               "no debería llegar"])
     assert ojos.ver_pantalla().startswith("ERROR")
     assert len(urls) == 1
+
+
+def test_las_frases_de_la_descripcion_pasan_el_filtro_del_codigo():
+    # Hallazgo de la prueba en vivo: con «lee este error» el filtro dejaba pasar,
+    # pero el modelo no llamaba la herramienta (pedía copiar el texto). Las frases
+    # que la descripción da como petición explícita deben pasar también el filtro.
+    import re
+    descripcion = {d["nombre"]: d["descripcion"]
+                   for d in cerebro.DEFINICIONES_HERRAMIENTAS}["ver_pantalla"]
+    frases = re.findall(r"«([^»]+)»", descripcion)
+    assert "lee este error" in frases and len(frases) >= 4
+    for frase in frases:
+        assert ojos._PIDE_PANTALLA.search(main.normalize_text(frase)), frase

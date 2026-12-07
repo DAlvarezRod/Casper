@@ -104,7 +104,10 @@ DEFINICIONES_HERRAMIENTAS = [
     _herramienta("ver_pantalla", "Captura la pantalla principal y la mira para responder una "
                  "pregunta sobre ella (qué hay, leer un texto, qué error muestra). Úsala SOLO "
                  "si David pide explícitamente en este mensaje que mires su pantalla; nunca "
-                 "por tu cuenta ni para preguntas generales. La captura no se guarda.",
+                 "por tu cuenta ni para preguntas generales. Cuentan como petición explícita, "
+                 "y entonces úsala sin pedirle que copie el texto: «lee este error», «qué "
+                 "dice esta ventana», «mira esto», «qué ves», «qué tengo abierto». La "
+                 "captura no se guarda.",
                  {"pregunta": _texto("Qué quiere saber David de su pantalla."),
                   "guardar": {"type": "boolean", "description": "true SOLO si David pidió "
                               "guardar la captura; entonces dile la ruta del archivo."}}),
