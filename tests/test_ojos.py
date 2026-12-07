@@ -338,3 +338,48 @@ def test_sin_clave_de_gemini_no_captura_ni_manda_nada(monkeypatch):
     _pide(monkeypatch, "que hay en mi pantalla")
     resultado = ojos.ver_pantalla()
     assert "la visión solo usa Gemini" in resultado and veces == [] and enviadas == []
+
+
+# --- Gemini saturado (503): un reintento, siempre a Gemini ---
+
+def _vision_en_secuencia(monkeypatch, respuestas):
+    urls = []
+
+    def _post(url, cuerpo, headers=None, timeout=None):
+        urls.append(url)
+        r = respuestas.pop(0)
+        if isinstance(r, Exception):
+            raise r
+        return {"candidates": [{"content": {"parts": [{"text": r}]}}]}
+
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setattr(ojos, "PAUSA_REINTENTO", 0)
+    monkeypatch.setenv("CASPER_LLM", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    monkeypatch.setenv("NVIDIA_API_KEY", "nvapi-prueba")  # aunque haya clave, no se usa
+    _capturas(monkeypatch, "capturar_pantalla")
+    _pide(monkeypatch, "que hay en mi pantalla")
+    return urls
+
+
+SATURADO = WebError('El servicio devolvió un error (HTTP 503). Detalle: "status": "UNAVAILABLE"')
+
+
+def test_503_se_reintenta_una_vez_y_responde(monkeypatch):
+    urls = _vision_en_secuencia(monkeypatch, [SATURADO, "Veo el Bloc de notas."])
+    assert ojos.ver_pantalla() == "Veo el Bloc de notas."
+    assert len(urls) == 2 and all("generativelanguage" in u for u in urls)
+
+
+def test_503_dos_veces_se_dice_sin_tercer_intento(monkeypatch):
+    urls = _vision_en_secuencia(monkeypatch, [SATURADO, SATURADO])
+    resultado = ojos.ver_pantalla()
+    assert resultado.startswith("ERROR: tomé la pantalla pero Gemini") and "HTTP 503" in resultado
+    assert len(urls) == 2 and not any("nvidia" in u for u in urls)
+
+
+def test_otros_errores_no_se_reintentan(monkeypatch):
+    urls = _vision_en_secuencia(monkeypatch, [WebError("El servicio devolvió un error (HTTP 400)."),
+                                              "no debería llegar"])
+    assert ojos.ver_pantalla().startswith("ERROR")
+    assert len(urls) == 1

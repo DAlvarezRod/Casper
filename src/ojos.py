@@ -22,12 +22,14 @@ import base64
 import io
 import os
 import re
+import time
 from datetime import datetime
 
 import cerebro
 from web import WebError
 
 LADO_MAXIMO = 1600  # px: suficiente para leer texto sin inundar el contexto
+PAUSA_REINTENTO = 2  # s antes de reintentar un 503 (Gemini saturado)
 CARPETA_CAPTURAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "capturas")
 
 # Mensaje del turno en curso (lo pone y lo borra main.process_message).
@@ -97,7 +99,16 @@ def _describir(imagen, pregunta):
               "contents": [{"role": "user", "parts": [
                   {"text": pregunta or "¿Qué se ve en esta imagen?"},
                   {"inline_data": {"mime_type": "image/jpeg", "data": _a_jpeg(imagen)}}]}]}
-    datos = cerebro.llamar_gemini(cuerpo)  # solo Gemini: nunca llamar_nemotron con imágenes
+    # Solo Gemini: nunca llamar_nemotron con imágenes.
+    try:
+        datos = cerebro.llamar_gemini(cuerpo)
+    except WebError as e:
+        # 503 = Gemini saturado ("alta demanda"): es pasajero y en la prueba en
+        # vivo el siguiente intento respondió en 2-3 s. Un reintento, a Gemini.
+        if "HTTP 503" not in str(e):
+            raise
+        time.sleep(PAUSA_REINTENTO)
+        datos = cerebro.llamar_gemini(cuerpo)
     candidatos = datos.get("candidates") or []
     partes = ((candidatos[0].get("content") or {}).get("parts") or []) if candidatos else []
     return "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
