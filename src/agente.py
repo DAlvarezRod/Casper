@@ -300,7 +300,8 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
         final = pasos >= max_pasos
         try:
             texto, llamadas = conv.preguntar(pasos, final)
-        except Exception:
+        except Exception as e:
+            _debug(f"paso {pasos}: el modelo falló ({str(e)[:160]})")
             if not hecho:
                 raise  # nada hecho todavía: que responda el despachador
             # Ya se hicieron cosas (quizá se guardó una nota): se cuentan,
