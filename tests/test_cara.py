@@ -87,10 +87,13 @@ def test_aviso_de_recordatorio_entra_por_la_cola():
 
 
 def test_toggle_de_proveedor():
+    # Tres cerebros en ciclo (8 dic: Nemotron entra al selector).
     env = {}
     assert cara.proveedor_actual(env) == "ollama"  # mismo defecto que cerebro
     assert cara.alternar_proveedor(env) == "gemini"
     assert env["CASPER_LLM"] == "gemini"
+    assert cara.alternar_proveedor(env) == "nemotron"
+    assert env["CASPER_LLM"] == "nemotron"
     assert cara.alternar_proveedor(env) == "ollama"
     assert env["CASPER_LLM"] == "ollama"
 
@@ -104,6 +107,28 @@ def test_toggle_cambia_el_entorno_que_lee_el_cerebro(monkeypatch):
 def test_etiquetas_de_proveedor():
     assert cara.etiqueta_proveedor("gemini") == "Gemini 3.5 Flash-Lite · nube"
     assert cara.etiqueta_proveedor("ollama") == "Ollama · local, sin clave"
+    assert cara.etiqueta_proveedor("nemotron") == "Nemotron · NVIDIA registra entradas"
+
+
+def test_la_eleccion_de_cerebro_persiste_entre_arranques(tmp_path):
+    ruta = str(tmp_path / "preferencias.json")
+    env = {"CASPER_LLM": "gemini"}
+    cara.guardar_proveedor(cara.alternar_proveedor(env), ruta)
+    nuevo_arranque = {"CASPER_LLM": "ollama"}  # lo que diga el .env
+    assert cara.cargar_proveedor(nuevo_arranque, ruta) == "nemotron"
+    assert nuevo_arranque["CASPER_LLM"] == "nemotron"
+    assert "nvapi" not in open(ruta, encoding="utf-8").read()  # solo el nombre
+
+
+def test_preferencias_rotas_o_ajenas_no_cambian_el_cerebro(tmp_path):
+    env = {"CASPER_LLM": "gemini"}
+    assert cara.cargar_proveedor(env, str(tmp_path / "no-existe.json")) == "gemini"
+    rota = tmp_path / "rota.json"
+    rota.write_text("{no es json", encoding="utf-8")
+    assert cara.cargar_proveedor(env, str(rota)) == "gemini"
+    rara = tmp_path / "rara.json"
+    rara.write_text('{"cerebro": "gpt"}', encoding="utf-8")
+    assert cara.cargar_proveedor(env, str(rara)) == "gemini"
 
 
 def test_busqueda_de_memoria():

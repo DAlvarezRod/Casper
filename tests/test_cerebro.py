@@ -286,3 +286,12 @@ def test_segunda_pasada_429_diario(monkeypatch):
     r = cerebro.responder("que significa que haya nacido en 2007?",
                           ejecutores, USUARIO)
     assert "diario" in r and "16/11/2026" not in r
+
+
+def test_prompt_tiene_personaje_sin_perder_las_reglas():
+    prompt = cerebro._prompt_sistema(USUARIO)
+    assert "Sarcasmo seco" in prompt and "nunca cruel" in prompt
+    assert "la honestidad va antes que el estilo" in prompt
+    assert "⟨mirada⟩" in prompt  # la cara lo convierte en gesto (avatar.py)
+    assert "ni de NVIDIA" in prompt and "creado por él" in prompt
+    assert "Nunca digas que miraste su cámara" in prompt

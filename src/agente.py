@@ -361,6 +361,19 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
 AVISO_NEMOTRON_CAIDO = "(Nemotron no respondió; esta vez contesté con Gemini.)\n"
 
 
+# La cara (avatar.py) quiere saber qué hace el turno para elegir la forma
+# de Casper. Se avisa tras cada paso; un fallo de la cara no toca el turno.
+al_paso = None
+
+
+def _avisar(hecho, modelos):
+    if al_paso is not None:
+        try:
+            al_paso([n for n, _, _ in hecho], list(modelos))
+        except Exception:
+            pass
+
+
 def _turno(conv, ejecutores, max_pasos):
     hecho, fallos, pasos = [], {}, 0
     while True:
@@ -376,6 +389,7 @@ def _turno(conv, ejecutores, max_pasos):
             return _lo_que_hice(hecho)
         _debug(f"paso {pasos}: {conv.modelos[-1]} -> "
                f"{[n for n, _ in llamadas] or 'respuesta final'}")
+        _avisar(hecho, conv.modelos)
         if not llamadas or final:
             if texto:
                 return sin_mirada_fingida(texto, hecho)
@@ -390,3 +404,4 @@ def _turno(conv, ejecutores, max_pasos):
             hecho.append((nombre, resultado, ok))
             resultados.append((nombre, resultado))
         conv.agregar_resultados(resultados)
+        _avisar(hecho, conv.modelos)

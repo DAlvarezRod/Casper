@@ -16,3 +16,6 @@ capturas/
 # Fase 13: tokens de las cuentas conectadas (Gmail, Calendar, Drive, Spotify, GitHub).
 # NUNCA en git.
 credenciales/
+
+# Cerebro elegido en la cara (solo el nombre, nunca claves).
+preferencias.json

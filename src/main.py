@@ -1190,15 +1190,26 @@ def _agente_en_pausa():
     return desde is not None and _reloj() - desde < AGENTE_PAUSA
 
 
+# Gesto de personaje: ante una petición absurda el modelo puede empezar con
+# esta marca. Nunca se muestra: la cara la convierte en mirada fija e
+# inclinación de cabeza (avatar.py); la CLI simplemente la quita.
+MARCA_MIRADA = "⟨mirada⟩"
+ultimo_gesto = {"mirada": False}
+
+
 def process_message(message):
     # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
     # El permiso dura lo que dura el turno: fuera de él (temporizadores,
     # recordatorios) no hay mensaje y nunca se captura.
     ojos.turno["mensaje"] = message
     try:
-        return _procesar(message)
+        respuesta = _procesar(message)
     finally:
         ojos.turno["mensaje"] = ""
+    ultimo_gesto["mirada"] = isinstance(respuesta, str) and MARCA_MIRADA in respuesta
+    if ultimo_gesto["mirada"]:
+        respuesta = respuesta.replace(MARCA_MIRADA, "").strip()
+    return respuesta
 
 
 def _procesar(message):

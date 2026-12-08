@@ -8,9 +8,11 @@
 # Abajo: la ventana tkinter y el icono de pystray.
 #
 # Ejecutar desde la raíz del repo: .venv\Scripts\python.exe -m src.cara
+import json
 import math
 import os
 import queue
+import random
 import sys
 import threading
 import time
@@ -23,6 +25,8 @@ from tkinter import ttk
 # ("from voz import ..."), así que src/ tiene que estar en el path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import agente  # noqa: E402
+import avatar  # noqa: E402
 import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
 
@@ -145,23 +149,67 @@ def armar_hoy(resumen, tareas, recordatorios, notas):
     ]
 
 
+PROVEEDORES = ("ollama", "gemini", "nemotron")
+# La elección de cerebro sobrevive a reiniciar la cara. Junto a notas.json,
+# fuera de git (.gitignore). Solo guarda el nombre: nunca claves.
+RUTA_PREFERENCIAS = "preferencias.json"
+
+
 def proveedor_actual(env=os.environ):
     # Mismo valor por defecto que cerebro.responder.
     return env.get("CASPER_LLM", "ollama").lower()
 
 
 def alternar_proveedor(env=os.environ):
-    # cerebro lee CASPER_LLM en cada llamada: cambiarla aquí cambia el
-    # cerebro en caliente. La clave de Gemini nunca pasa por aquí: sigue en .env.
-    nuevo = "ollama" if proveedor_actual(env) == "gemini" else "gemini"
+    # cerebro y agente leen CASPER_LLM en cada llamada: cambiarla aquí cambia
+    # el cerebro en caliente. Las claves nunca pasan por aquí: siguen en .env.
+    actual = proveedor_actual(env)
+    i = PROVEEDORES.index(actual) if actual in PROVEEDORES else -1
+    nuevo = PROVEEDORES[(i + 1) % len(PROVEEDORES)]
     env["CASPER_LLM"] = nuevo
     return nuevo
+
+
+def guardar_proveedor(proveedor, ruta=None):
+    with open(ruta or RUTA_PREFERENCIAS, "w", encoding="utf-8") as f:
+        json.dump({"cerebro": proveedor}, f)
+
+
+def cargar_proveedor(env=os.environ, ruta=None):
+    # La última elección gana al .env; un archivo roto o ajeno se ignora.
+    try:
+        with open(ruta or RUTA_PREFERENCIAS, encoding="utf-8") as f:
+            elegido = json.load(f).get("cerebro")
+    except (OSError, ValueError, AttributeError):
+        return proveedor_actual(env)
+    if elegido in PROVEEDORES:
+        env["CASPER_LLM"] = elegido
+    return proveedor_actual(env)
 
 
 def etiqueta_proveedor(proveedor):
     if proveedor == "gemini":
         return "Gemini 3.5 Flash-Lite · nube"
+    if proveedor == "nemotron":
+        return "Nemotron · NVIDIA registra entradas"
     return "Ollama · local, sin clave"
+
+
+def activar_dpi():
+    # Pendiente de la Fase 9: sin esto, a escala >100 % Windows estira la
+    # ventana como un mapa de bits (borrosa y más grande). Con el proceso
+    # DPI-aware se pinta a píxel real, y tk scaling se fija en 96 ppp
+    # (Cara.__init__) para que las fuentes midan lo mismo que al 100 %.
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return True
+    except Exception:  # fuera de Windows, o Windows anterior a 8.1
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+            return True
+        except Exception:
+            return False
 
 
 def filtrar_hechos(hechos, consulta):
@@ -362,8 +410,16 @@ class Cara:
         self.ocupado = False
         self.t0 = datetime.now().timestamp()
         self.mensajes = []  # [(quien, texto)] del chat, para redibujar burbujas
+        # Forma del avatar (avatar.py) y lo que lleva el turno para elegirla.
+        self.forma = self._forma_previa = "core"
+        self._cambio_forma = time.perf_counter()
+        self._turno = {"herramientas": [], "modelos": [], "desde": None}
+        self._mirada = {"desde": None, "ultima": None}
+        cargar_proveedor()
 
+        activar_dpi()
         self.root = root = tk.Tk()
+        root.tk.call("tk", "scaling", 96 / 72)  # fuentes como al 100 % (ver activar_dpi)
         root.title("Casper")
         root.geometry("440x720")
         root.configure(bg=FONDO)
@@ -376,7 +432,12 @@ class Cara:
                          bordercolor=FONDO, lightcolor=FONDO_2, darkcolor=FONDO_2,
                          arrowcolor=GRIS, gripcount=0, arrowsize=10)
 
-        self.canvas = tk.Canvas(root, width=440, height=200, bg=FONDO, highlightthickness=0)
+        try:
+            self.avatar = avatar.Avatar(alto=190, fondo=FONDO)
+        except Exception:  # sin assets/: el orbe de siempre
+            self.avatar = None
+        self._foto = None  # el PhotoImage vivo (tkinter lo suelta si nadie lo guarda)
+        self.canvas = tk.Canvas(root, width=440, height=210, bg=FONDO, highlightthickness=0)
         self.canvas.pack(pady=(8, 0))
         self.lbl_saludo = tk.Label(root, bg=FONDO, fg=BLANCO, font=("Segoe UI", 16, "bold"))
         self.lbl_saludo.pack()
@@ -407,6 +468,8 @@ class Cara:
         # Los recordatorios suenan en el hilo del temporizador: el aviso
         # entra por la cola para tocar tkinter desde su propio hilo.
         casper._AVISO_RECORDATORIO = self._encolar_aviso
+        # Cada paso del bucle agente llega desde el hilo del turno: por la cola.
+        agente.al_paso = lambda h, m: self.cola.put(lambda: self._paso(h, m))
         self._tick()
 
     # El orbe no salta de estado: recuerda de dónde viene y cuándo cambió.
@@ -436,15 +499,40 @@ class Cara:
         while not self.cola.empty():
             self.cola.get_nowait()()
         self.lbl_saludo.config(text=saludo(datetime.now().hour, nombre_corto()))
+        if self.ocupado and self._turno["desde"] is not None:
+            # Un turno que se alarga sin herramientas también cambia de forma.
+            self._poner_forma(self._forma_del_turno())
         self._dibujar_orbe(datetime.now().timestamp() - self.t0)
         self.root.after(16, self._tick)
 
+    # -- formas de Casper --
+    def _forma_del_turno(self):
+        t = self._turno
+        return avatar.forma_para(t["herramientas"], t["modelos"], time.perf_counter() - t["desde"])
+
+    def _paso(self, herramientas, modelos):
+        self._turno.update(herramientas=herramientas, modelos=modelos)
+        if self._turno["desde"] is not None:
+            self._poner_forma(self._forma_del_turno())
+
+    def _poner_forma(self, forma):
+        if forma != self.forma:
+            self._forma_previa, self.forma = self.forma, forma
+            self._cambio_forma = time.perf_counter()
+
+    def _volver_a_core(self):
+        if not self.ocupado:
+            self._poner_forma("core")
+
     # -- orbe --
     def _dibujar_orbe(self, t):
-        c, cx, cy = self.canvas, 220, 100
+        c, cx, cy = self.canvas, 220, 105
         c.delete("all")
         f = suavizar((time.perf_counter() - self._cambio) / TRANSICION_ORBE)
-        r = radio_transicion(self._estado_previo, self.estado, t, f)
+        # Con avatar, el orbe ya no se pinta: sus adornos (ondas al hablar,
+        # anillo al pensar) quedan detrás de la cabeza.
+        r = radio_transicion(self._estado_previo, self.estado, t, f,
+                             base=86 if self.avatar else 60)
         # Adornos del estado que se va y del que llega, cada uno con su peso.
         pesos = {}
         for estado, peso in ((self._estado_previo, 1 - f), (self.estado, f)):
@@ -457,22 +545,39 @@ class Cara:
                 rr = r + fase * 35
                 c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, width=2,
                               outline=_mezclar(FONDO, _mezclar(SOL, FONDO, fase), k))
-        pasos = 18
-        for i in range(pasos):
-            ri = r * (1 - i / pasos * 0.85)
-            dy = -r * 0.25 * i / pasos  # el brillo amarillo sube un poco
-            c.create_oval(cx - ri, cy + dy - ri, cx + ri, cy + dy + ri,
-                          fill=_mezclar(CEREZA, SOL, i / pasos), outline="")
         if pesos.get("anillo", 0) > 0.01:
             k, ra = pesos["anillo"], r + 14
             c.create_arc(cx - ra, cy - ra, cx + ra, cy + ra, start=(t * 240) % 360,
                          extent=100, style="arc", outline=_mezclar(FONDO, TEAL, k), width=4)
             c.create_arc(cx - ra, cy - ra, cx + ra, cy + ra, start=(t * 240 + 180) % 360,
                          extent=60, style="arc", outline=_mezclar(FONDO, BLANCO, k), width=2)
+        if self.avatar is not None:
+            self._dibujar_avatar(t, cx, cy)
+            return
+        pasos = 18
+        for i in range(pasos):
+            ri = r * (1 - i / pasos * 0.85)
+            dy = -r * 0.25 * i / pasos  # el brillo amarillo sube un poco
+            c.create_oval(cx - ri, cy + dy - ri, cx + ri, cy + dy + ri,
+                          fill=_mezclar(CEREZA, SOL, i / pasos), outline="")
         ojo_w, ojo_h = r * 0.11, max(1, r * 0.17 * apertura_ojos(t))
         for ox in (-r * 0.28, r * 0.28):
             c.create_oval(cx + ox - ojo_w, cy - r * 0.1 - ojo_h,
                           cx + ox + ojo_w, cy - r * 0.1 + ojo_h, fill=FONDO, outline="")
+
+    def _dibujar_avatar(self, t, cx, cy):
+        from PIL import ImageTk
+        f = (time.perf_counter() - self._cambio_forma) / avatar.TRANSICION
+        desde = self._mirada["desde"]
+        if desde is not None:
+            # Mirada fija: ojos encendidos y quietos, y la cabeza se ladea.
+            img = self.avatar.cuadro(self._forma_previa, self.forma, suavizar(f), self.estado, t,
+                                     brillo=1.0, angulo=avatar.inclinacion(time.perf_counter() - desde))
+        else:
+            img = self.avatar.cuadro(self._forma_previa, self.forma, suavizar(f), self.estado, t,
+                                     apertura=apertura_ojos(t))
+        self._foto = ImageTk.PhotoImage(img)
+        self.canvas.create_image(cx, cy, image=self._foto)
 
     def _rueda(self, lienzo):
         # La rueda del ratón solo mueve este lienzo mientras el puntero está encima.
@@ -608,9 +713,29 @@ class Cara:
         self.tabs.select(1)
         self._chat("tu", texto)
         self.ocupado, self.estado = True, "pensando"
+        self._turno = {"herramientas": [], "modelos": [], "desde": time.perf_counter()}
         self.en_fondo(lambda: responder(texto), lambda r: self._respuesta(texto, r, hablar))
 
     def _respuesta(self, pregunta, respuesta, hablar):
+        # A veces, tras un error o una petición absurda (el modelo pone la
+        # marca ⟨mirada⟩, que main ya quitó), Casper se queda mirando fijo
+        # y ladea la cabeza antes de contestar. Raro a propósito (avatar.py).
+        ahora = time.perf_counter()
+        if self.avatar is not None and isinstance(respuesta, str) and avatar.mirada_toca(
+                casper.ultimo_gesto["mirada"], avatar.es_error(respuesta), ahora,
+                self._mirada["ultima"], random.random()):
+            self._mirada.update(desde=ahora, ultima=ahora)
+
+            def despues():
+                self._mirada["desde"] = None
+                self._mostrar_respuesta(pregunta, respuesta, hablar)
+            self.root.after(int(avatar.MIRADA_TOTAL * 1000), despues)
+            return
+        self._mostrar_respuesta(pregunta, respuesta, hablar)
+
+    def _mostrar_respuesta(self, pregunta, respuesta, hablar):
+        self._turno["desde"] = None  # la forma del turno se queda un momento y vuelve a CORE
+        self.root.after(4000, self._volver_a_core)
         if respuesta == "salir":  # en la cara, "salir" esconde la ventana
             respuesta = "Hasta luego. Sigo en la bandeja."
             self.root.after(800, self.root.withdraw)
@@ -693,7 +818,12 @@ class Cara:
 
     # -- pie --
     def toggle_cerebro(self):
-        self.lbl_cerebro.config(text=etiqueta_proveedor(alternar_proveedor()))
+        nuevo = alternar_proveedor()
+        try:
+            guardar_proveedor(nuevo)
+        except OSError:
+            pass  # sin disco no se recuerda, pero el cambio en caliente sí vale
+        self.lbl_cerebro.config(text=etiqueta_proveedor(nuevo))
 
     # -- acciones del tray (llegan desde el hilo de pystray, van por la cola) --
     def alternar_ventana(self):
