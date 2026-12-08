@@ -67,22 +67,101 @@ def forma_visible(automatica):
     return forma_manual["forma"] or automatica
 
 
-# Brillo de los ojos por estado: (color, base, amplitud, periodo en s).
+# --- Máquina de estados del avatar (OBSIDIAN) ---
+# Cada estado nace de un evento real de Casper (lo emite la cara): nada se
+# enciende para aparentar actividad.
+#   reposo (IDLE)           arranque, fin de turno
+#   escuchando (LISTENING)  el micrófono graba
+#   pensando (THINKING)     el turno empezó y el modelo piensa
+#   analizando (ANALYZING)  corre una herramienta de leer/investigar
+#   ejecutando (EXECUTING)  corre cualquier otra herramienta
+#   hablando (SPEAKING)     la voz suena (los ojos siguen cada palabra)
+#   satisfecho (SATISFIED)  turno con herramientas que salió bien (breve)
+#   sarcasmo (SARCASM)      la mirada fija (marca ⟨mirada⟩ o un error, rara vez)
+#   confuso (CONFUSED)      el despachador no entendió el mensaje
+#   alerta (ALERT)          hay una acción pendiente de «sí/no»
+#   error (ERROR)           la respuesta es un error (breve)
+#   dormido (SLEEP)         5 min sin actividad
+#   desconectado (OFFLINE)  el bucle está en pausa por falta de red
+ESTADOS = ("reposo", "escuchando", "pensando", "analizando", "ejecutando", "hablando",
+           "satisfecho", "sarcasmo", "confuso", "alerta", "error", "dormido", "desconectado")
+ETIQUETAS = {"reposo": "IDLE", "escuchando": "LISTENING", "pensando": "THINKING",
+             "analizando": "ANALYZING", "ejecutando": "EXECUTING", "hablando": "SPEAKING",
+             "satisfecho": "SATISFIED", "sarcasmo": "SARCASM", "confuso": "CONFUSED",
+             "alerta": "ALERT", "error": "ERROR", "dormido": "SLEEP", "desconectado": "OFFLINE"}
+
+_EVENTOS = {
+    "arranque": "reposo", "listo": "reposo", "expira": "reposo",
+    "escuchar": "escuchando", "turno": "pensando",
+    "herramienta_lee": "analizando", "herramienta": "ejecutando",
+    "hablar": "hablando", "respuesta_ok": "satisfecho",
+    "mirada": "sarcasmo", "desconocido": "confuso", "confirmacion": "alerta",
+    "error": "error", "sin_red": "desconectado",
+}
+# Estados que duran un momento y vuelven solos a reposo (segundos).
+TRANSITORIOS = {"satisfecho": 1.2, "error": 0.9, "confuso": 2.0}
+INACTIVIDAD = 300.0  # s en reposo antes de dormirse
+
+
+def siguiente_estado(estado, evento):
+    # Pura. Eventos con condición: dormirse solo desde reposo; despertar o
+    # recuperar la red solo sacan de su propio estado.
+    if evento == "inactivo":
+        return "dormido" if estado == "reposo" else estado
+    if evento == "despertar":
+        return "reposo" if estado == "dormido" else estado
+    if evento == "red":
+        return "reposo" if estado == "desconectado" else estado
+    if evento == "expira":
+        return "reposo" if estado in TRANSITORIOS else estado
+    if evento not in _EVENTOS:
+        raise ValueError(f"evento desconocido: {evento}")
+    return _EVENTOS[evento]
+
+
+def evento_de_herramienta(nombre):
+    return "herramienta_lee" if nombre in INVESTIGA else "herramienta"
+
+
+# Ojos por estado: (color, base, amplitud, periodo en s). Blanco frío es la
+# actividad; el rojo solo para alerta y error. Sin boca: los ojos lo dicen todo.
+_BLANCO, _ROJO, _ACERO = "#EEEEEE", "#E32636", "#454545"
 OJOS = {
-    "reposo":     ("#FFFFFF", 0.25, 0.10, 4.0),
-    "escuchando": ("#5FE3E3", 0.70, 0.20, 0.9),
-    "pensando":   ("#FFFFFF", 0.55, 0.35, 0.6),
-    "hablando":   ("#FFC53D", 0.60, 0.30, 0.35),
+    "reposo":       (_BLANCO, 0.25, 0.10, 4.0),
+    "escuchando":   (_BLANCO, 0.75, 0.12, 1.2),
+    "pensando":     (_BLANCO, 0.50, 0.30, 0.7),
+    "analizando":   (_BLANCO, 0.65, 0.20, 0.4),
+    "ejecutando":   (_BLANCO, 0.60, 0.25, 0.3),
+    "hablando":     (_BLANCO, 0.45, 0.10, 0.5),  # + el pulso de cada palabra
+    "satisfecho":   (_BLANCO, 0.85, 0.10, 1.5),
+    "sarcasmo":     (_BLANCO, 0.80, 0.00, 1.0),
+    "confuso":      (_BLANCO, 0.45, 0.35, 0.25),
+    "alerta":       (_ROJO, 0.70, 0.30, 0.8),
+    "error":        (_ROJO, 0.80, 0.20, 0.15),
+    "dormido":      (_BLANCO, 0.06, 0.04, 6.0),
+    "desconectado": (_ACERO, 0.00, 0.00, 1.0),
+}
+# Gesto de cabeza y ojo por estado: (grados, apertura del ojo derecho, efecto).
+GESTOS = {
+    "sarcasmo": (0.0, 0.35, None),     # la inclinación la pone la mirada fija
+    "confuso": (-7.0, 0.7, None),
+    "analizando": (0.0, 1.0, "escaneo"),
+    "pensando": (0.0, 1.0, "placas"),
+    "error": (0.0, 1.0, "glitch"),
+    "desconectado": (0.0, 1.0, "apagado"),
+    "dormido": (2.5, 0.6, None),
 }
 
 
-def brillo_ojos(estado, t):
-    # 0..1. Hablando suma dos senos para que no parezca un metrónomo.
+def gesto(estado):
+    return GESTOS.get(estado, (0.0, 1.0, None))
+
+
+def brillo_ojos(estado, t, pulso=0.0):
+    # 0..1. pulso (0..1) es la palabra que suena ahora mismo al hablar.
     _, base, amp, periodo = OJOS[estado]
     onda = math.sin(2 * math.pi * t / periodo)
-    if estado == "hablando":
-        onda = 0.6 * onda + 0.4 * math.sin(2 * math.pi * t / (periodo * 2.7))
-    return max(0.0, min(1.0, base + amp * onda))
+    return max(0.0, min(1.0, base + amp * onda + 0.5 * pulso))
 
 
 TRANSICION = 0.6  # s del crossfade entre formas
@@ -125,48 +204,143 @@ def es_error(respuesta):
 
 
 # --- Render (PIL). Cara lo convierte a PhotoImage. ---
+# Lo que tkinter no tiene (3D, reflejos, máscaras con alfa) se aproxima con
+# capas de imagen: los ojos son una máscara sacada de la propia lámina, el
+# halo es esa máscara difuminada y teñida, y los efectos (escaneo, placas,
+# glitch) desplazan o iluminan franjas de la imagen. Ninguno finge un 3D.
+
+def _franjas(img, fondo, semilla, n, dx_max, alto_max):
+    # Desplaza n franjas horizontales: glitch (fuerte) o placas (sutil).
+    import random
+    from PIL import Image
+    rng = random.Random(semilla)
+    w, h = img.size
+    salida = img.copy()
+    for _ in range(n):
+        y = rng.randrange(0, max(1, h - alto_max))
+        alto = rng.randint(2, alto_max)
+        dx = rng.choice((-1, 1)) * rng.randint(1, dx_max)
+        franja = img.crop((0, y, w, y + alto))
+        hueco = Image.new("RGB", (w, alto), fondo)
+        hueco.paste(franja, (dx, 0))
+        salida.paste(hueco, (0, y))
+    return salida
+
 
 class Avatar:
-    def __init__(self, alto=190, fondo="#14161A", carpeta=CARPETA):
+    def __init__(self, alto=190, fondo="#050505", carpeta=CARPETA):
         from PIL import Image, ImageChops, ImageFilter
         self.fondo = fondo
-        self.formas, self.ojos, self.halo = {}, {}, {}
+        self.capas = {}
+        self.ojos, self.halo = {}, {}  # máscaras completas (compatibilidad y tests)
         for forma in FORMAS:
             img = Image.open(os.path.join(carpeta, f"casper-{forma}.png")).convert("RGB")
             img = img.resize((round(img.width * alto / img.height), alto), Image.LANCZOS)
             # El negro de la lámina pasa al fondo de la app (aclarar: el metal no cambia).
             img = ImageChops.lighter(img, Image.new("RGB", img.size, fondo))
+            gris = img.convert("L")
             # Los ojos son lo único casi blanco de cada forma: esa es la máscara.
-            ojos = img.convert("L").point(lambda v: 255 if v > 215 else 0)
-            self.formas[forma] = img
+            ojos = gris.point(lambda v: 255 if v > 215 else 0)
+            w = img.width
+            izq = ojos.copy()
+            izq.paste(0, (w // 2, 0, w, img.height))
+            der = ImageChops.subtract(ojos, izq)
+            radio = alto / 28
+            cara = gris.point(lambda v: 255 if v > 24 else 0)  # dónde hay metal
+            self.capas[forma] = {
+                "img": img, "ojo_i": izq, "ojo_d": der, "cara": cara,
+                "halo_i": izq.filter(ImageFilter.GaussianBlur(radio)),
+                "halo_d": der.filter(ImageFilter.GaussianBlur(radio))}
             self.ojos[forma] = ojos
-            self.halo[forma] = ojos.filter(ImageFilter.GaussianBlur(alto / 28))
-        self.tam = self.formas["core"].size
+            self.halo[forma] = ojos.filter(ImageFilter.GaussianBlur(radio))
+        self.tam = self.capas["core"]["img"].size
 
-    def cuadro(self, desde, hacia, f, estado, t, apertura=1.0, angulo=0.0, brillo=None):
+    def _mezcla(self, desde, hacia, f):
+        from PIL import Image
+        if desde == hacia or f >= 1:
+            return self.capas[hacia]
+        a, b = self.capas[desde], self.capas[hacia]
+        return {k: Image.blend(a[k], b[k], f) for k in a}
+
+    def cuadro(self, desde, hacia, f, estado, t, apertura=1.0, angulo=0.0, brillo=None,
+               pulso=0.0, ojo_der=None):
         from PIL import Image, ImageChops, ImageEnhance
         f = min(1.0, max(0.0, f))
-        if desde == hacia or f >= 1:
-            img, ojos, halo = self.formas[hacia], self.ojos[hacia], self.halo[hacia]
-        else:
-            img = Image.blend(self.formas[desde], self.formas[hacia], f)
-            ojos = Image.blend(self.ojos[desde], self.ojos[hacia], f)
-            halo = Image.blend(self.halo[desde], self.halo[hacia], f)
+        c = self._mezcla(desde, hacia, f)
+        img = c["img"]
         color = OJOS[estado][0]
-        k = brillo_ojos(estado, t) if brillo is None else brillo
-        if apertura < 1:
-            # Parpadeo: los ojos se apagan en vez de cerrarse (no hay párpados).
-            apagar = ImageEnhance.Brightness(ojos.convert("RGB")).enhance(0.9 * (1 - apertura))
-            img = ImageChops.subtract(img, apagar)
-            k *= apertura
+        k = brillo_ojos(estado, t, pulso) if brillo is None else brillo
+        giro, der, efecto = gesto(estado)
+        der = der if ojo_der is None else ojo_der
+        a_i, a_d = apertura, apertura * der
+        if estado == "desconectado":
+            a_i = a_d = 0.0  # ojos apagados: no está, y no se finge que está
+        if a_i < 1 or a_d < 1:
+            # Parpadeo y ojo entrecerrado: los ojos se apagan (no hay párpados).
+            apagar = ImageChops.add(c["ojo_i"].point(lambda v: v * 0.9 * (1 - a_i)),
+                                    c["ojo_d"].point(lambda v: v * 0.9 * (1 - a_d)))
+            img = ImageChops.subtract(img, apagar.convert("RGB"))
+        halo = ImageChops.add(c["halo_i"].point(lambda v: v * a_i),
+                              c["halo_d"].point(lambda v: v * a_d))
         tinte = ImageChops.multiply(halo.convert("RGB"), Image.new("RGB", img.size, color))
         img = ImageChops.add(img, ImageEnhance.Brightness(tinte).enhance(2.4 * k))
+        if efecto == "apagado":
+            img = ImageEnhance.Brightness(img).enhance(0.55)
+        elif efecto == "escaneo":
+            # Una línea de luz recorre el metal de arriba abajo.
+            w, h = img.size
+            y = int((t % 1.4) / 1.4 * h)
+            banda = Image.new("L", img.size, 0)
+            banda.paste(90, (0, y, w, min(h, y + 3)))
+            banda = ImageChops.multiply(banda, c["cara"])
+            img = ImageChops.add(img, banda.convert("RGB"))
+        elif efecto == "placas" and (t % 0.9) < 0.12:
+            img = _franjas(img, self.fondo, int(t / 0.9), 2, 2, max(4, img.height // 25))
+        elif efecto == "glitch":
+            img = _franjas(img, self.fondo, int(t * 15), 4, max(3, img.width // 25),
+                           max(4, img.height // 18))
+        if hacia == "sintetico" and efecto != "glitch" and (t % 2.3) < 0.1:
+            # SINTÉTICO: fragmentación controlada, breve y de vez en cuando.
+            img = _franjas(img, self.fondo, int(t * 7), 2, max(2, img.width // 40), 6)
         s = escala_transicion(f) if desde != hacia else 1.0
         if s != 1.0:
             w, h = self.tam
             chico = img.resize((round(w * s), round(h * s)), Image.BILINEAR)
             img = Image.new("RGB", self.tam, self.fondo)
             img.paste(chico, ((w - chico.width) // 2, (h - chico.height) // 2))
+        angulo = angulo + giro
         if angulo:
             img = img.rotate(angulo, resample=Image.BICUBIC, fillcolor=self.fondo)
         return img
+
+    def ensamblar(self, forma, p):
+        # Arranque: las placas llegan desde fuera, escalonadas, y luego los
+        # ojos se encienden poco a poco. p va de 0 a 1.
+        import random
+        from PIL import Image, ImageChops
+        c = self.capas[forma]
+        if p >= 1:
+            return self.cuadro(forma, forma, 1, "reposo", 0, brillo=OJOS["reposo"][1])
+        w, h = self.tam
+        sin_ojos = ImageChops.subtract(c["img"], ImageChops.add(c["ojo_i"], c["ojo_d"]).convert("RGB"))
+        fondo = Image.new("RGB", self.tam, self.fondo)
+        lienzo = fondo.copy()
+        cols, filas = 5, 6
+        rng = random.Random(7)  # siempre el mismo ensamblaje: es la firma de Casper
+        piezas = [(x, y) for y in range(filas) for x in range(cols)]
+        for n, (x, y) in enumerate(piezas):
+            caja = (x * w // cols, y * h // filas, (x + 1) * w // cols, (y + 1) * h // filas)
+            retraso = 0.55 * n / len(piezas)
+            q = min(1.0, max(0.0, (p - retraso) / 0.35))
+            q = 1 - (1 - q) ** 3  # frena al llegar
+            if q <= 0:
+                continue
+            dx = rng.uniform(-0.6, 0.6) * w * (1 - q)
+            dy = rng.uniform(-0.4, 0.4) * h * (1 - q)
+            pieza = Image.blend(fondo.crop(caja), sin_ojos.crop(caja), q)
+            lienzo.paste(pieza, (int(caja[0] + dx), int(caja[1] + dy)))
+        encendido = max(0.0, (p - 0.75) / 0.25)
+        if encendido:
+            ojos = ImageChops.add(c["ojo_i"], c["ojo_d"]).point(lambda v: v * encendido)
+            lienzo = ImageChops.add(lienzo, ojos.convert("RGB"))
+        return lienzo

@@ -32,6 +32,11 @@ LADO_MAXIMO = 1600  # px: suficiente para leer texto sin inundar el contexto
 PAUSA_REINTENTO = 2  # s antes de reintentar un 503 (Gemini saturado)
 CARPETA_CAPTURAS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "capturas")
 
+# OBSIDIAN: la cara enseña cuándo se captura (en_uso) y deja a David
+# bloquear cámara o pantalla para toda la sesión (bloqueado).
+bloqueado = {"camara": False, "pantalla": False}
+en_uso = {"camara": False, "pantalla": False}
+
 # Mensaje del turno en curso (lo pone y lo borra main.process_message).
 turno = {"mensaje": ""}
 
@@ -120,6 +125,9 @@ def _describir(imagen, pregunta):
 
 
 def _ver(que, patron, capturar, prefijo, pregunta, guardar):
+    if bloqueado[prefijo]:
+        return (f"ERROR: David bloqueó la {que} desde la cara; no capturo nada hasta que "
+                "la desbloquee (indicador de la barra superior).")
     if not _lo_pidio(patron):
         return (f"ERROR: no capturo la {que} porque David no lo pidió en este mensaje. "
                 f"Solo se mira la {que} cuando él lo pide explícitamente.")
@@ -132,6 +140,14 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
     if not os.environ.get("GEMINI_API_KEY"):
         return (f"ERROR: no puedo ver la {que}: la visión solo usa Gemini y falta "
                 "GEMINI_API_KEY. Por privacidad la imagen no se envía a otro modelo.")
+    en_uso[prefijo] = True
+    try:
+        return _capturar_y_describir(que, capturar, prefijo, pregunta, guardar)
+    finally:
+        en_uso[prefijo] = False
+
+
+def _capturar_y_describir(que, capturar, prefijo, pregunta, guardar):
     try:
         imagen = capturar()
     except Exception as e:

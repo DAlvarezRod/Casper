@@ -344,3 +344,14 @@ def test_preferencias_con_defecto_y_tolerantes(tmp_path):
     assert "cerebro" not in p and p["voz"] == "es-ES-AlvaroNeural" and p["voz_local"] is True
     open(preferencias.RUTA, "w").write("roto{")
     assert preferencias.cargar() == preferencias.DEFECTO
+
+
+def test_detener_corta_la_escucha(monkeypatch):
+    class SDQueSePara(FakeSD):
+        def RawInputStream(self, callback, **kw):
+            voz.detener.set()  # David pulsó MIC en la barra superior
+            return FakeStream(VOZ, callback, **kw)
+
+    monkeypatch.setattr(voz, "sd", SDQueSePara())
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="no debería"))
+    assert voz.escuchar() == (None, "Escucha detenida.")

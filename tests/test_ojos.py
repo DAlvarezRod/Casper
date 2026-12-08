@@ -471,3 +471,35 @@ def test_con_nemotron_de_cerebro_la_vision_sigue_en_gemini(monkeypatch):
     a_nvidia = [c for d, c in enviadas if d == "nvidia"]
     assert len(a_nvidia) == 2 and not any("image/jpeg" in c for c in a_nvidia)
     assert [d for d, c in enviadas if "inline_data" not in c] == ["nvidia", "nvidia"]  # bucle: todo Nemotron
+
+
+# --- OBSIDIAN: indicadores de privacidad con forma de detenerlos ---
+
+def test_camara_bloqueada_desde_la_cara_no_captura(monkeypatch):
+    recibidas = _vision(monkeypatch)
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _pide(monkeypatch, "que ves en la camara")
+    ojos.bloqueado["camara"] = True
+    assert ojos.ver_camara().startswith("ERROR: David bloqueó la cámara")
+    assert camara == recibidas == []
+    ojos.bloqueado["camara"] = False
+    assert not ojos.ver_camara().startswith("ERROR") and len(camara) == 1
+
+
+def test_en_uso_solo_mientras_se_captura(monkeypatch):
+    _vision(monkeypatch)
+    durante = []
+    monkeypatch.setattr(ojos, "capturar_pantalla", lambda: durante.append(dict(ojos.en_uso)) or _imagen())
+    _pide(monkeypatch, "que hay en mi pantalla")
+    ojos.ver_pantalla()
+    assert durante == [{"camara": False, "pantalla": True}]
+    assert ojos.en_uso == {"camara": False, "pantalla": False}
+
+
+def test_indicador_de_nube_solo_durante_la_llamada(monkeypatch):
+    vistos = []
+    monkeypatch.setattr(cerebro, "post_json",
+                        lambda url, cuerpo, **kw: vistos.append(cerebro.en_nube["n"]) or {})
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    cerebro.llamar_gemini({})
+    assert vistos == [1] and cerebro.en_nube["n"] == 0

@@ -253,13 +253,26 @@ def modelo_gemini():
     return os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
 
+# Cuántas llamadas a modelos en la nube hay en vuelo ahora mismo: la cara
+# enciende el indicador NUBE solo mientras sea > 0 (nunca de adorno).
+en_nube = {"n": 0}
+
+
+def _a_la_nube(url, cuerpo, **kw):
+    en_nube["n"] += 1
+    try:
+        return post_json(url, cuerpo, **kw)
+    finally:
+        en_nube["n"] -= 1
+
+
 def llamar_gemini(cuerpo, modelo=None):
     clave = os.environ.get("GEMINI_API_KEY")
     if not clave:
         raise WebError("Falta GEMINI_API_KEY.")
     url = (f"https://generativelanguage.googleapis.com/v1beta/models/{modelo or modelo_gemini()}"
            f":generateContent?key={clave}")
-    return post_json(url, cuerpo, timeout=60)
+    return _a_la_nube(url, cuerpo, timeout=60)
 
 
 def modelo_nemotron():
@@ -277,7 +290,7 @@ def llamar_nemotron(cuerpo):
     # herramientas predecibles. NEMOTRON_THINKING=1 lo enciende.
     cuerpo = {**cuerpo, "model": modelo_nemotron(), "chat_template_kwargs":
               {"enable_thinking": os.environ.get("NEMOTRON_THINKING") == "1"}}
-    return post_json("https://integrate.api.nvidia.com/v1/chat/completions", cuerpo,
+    return _a_la_nube("https://integrate.api.nvidia.com/v1/chat/completions", cuerpo,
                      headers={"Authorization": f"Bearer {clave}"}, timeout=60)
 
 

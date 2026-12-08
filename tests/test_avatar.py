@@ -112,3 +112,71 @@ def test_el_prompt_sabe_que_tiene_cara_y_formas():
     assert "Tienes rostro" in prompt and "Nunca digas que no tienes cara" in prompt
     for nombre in ("CORE", "INDUSTRIAL", "ENCUBIERTO", "SINTÉTICO"):
         assert nombre in prompt
+
+
+# --- Máquina de estados del avatar (OBSIDIAN) ---
+
+def test_cada_estado_tiene_ojos_y_etiqueta():
+    assert set(avatar.ESTADOS) == set(avatar.OJOS) == set(avatar.ETIQUETAS)
+    assert avatar.ETIQUETAS["reposo"] == "IDLE" and avatar.ETIQUETAS["alerta"] == "ALERT"
+
+
+def test_un_turno_completo():
+    e = avatar.siguiente_estado("reposo", "turno")
+    assert e == "pensando"
+    e = avatar.siguiente_estado(e, avatar.evento_de_herramienta("investigar"))
+    assert e == "analizando"
+    e = avatar.siguiente_estado(e, avatar.evento_de_herramienta("nota"))
+    assert e == "ejecutando"
+    e = avatar.siguiente_estado(e, "hablar")
+    assert e == "hablando"
+    assert avatar.siguiente_estado(e, "listo") == "reposo"
+
+
+def test_estados_breves_vuelven_solos():
+    for estado in avatar.TRANSITORIOS:
+        assert avatar.siguiente_estado(estado, "expira") == "reposo"
+    assert avatar.siguiente_estado("alerta", "expira") == "alerta"  # el sí/no sigue pendiente
+
+
+def test_dormir_y_despertar_solo_desde_su_estado():
+    assert avatar.siguiente_estado("reposo", "inactivo") == "dormido"
+    assert avatar.siguiente_estado("pensando", "inactivo") == "pensando"  # nunca a mitad de turno
+    assert avatar.siguiente_estado("dormido", "despertar") == "reposo"
+    assert avatar.siguiente_estado("hablando", "despertar") == "hablando"
+
+
+def test_sin_red_y_vuelta():
+    assert avatar.siguiente_estado("reposo", "sin_red") == "desconectado"
+    assert avatar.siguiente_estado("desconectado", "red") == "reposo"
+    assert avatar.siguiente_estado("pensando", "red") == "pensando"
+
+
+def test_alerta_error_confuso_sarcasmo():
+    assert avatar.siguiente_estado("pensando", "confirmacion") == "alerta"
+    assert avatar.siguiente_estado("pensando", "error") == "error"
+    assert avatar.siguiente_estado("pensando", "desconocido") == "confuso"
+    assert avatar.siguiente_estado("pensando", "mirada") == "sarcasmo"
+    assert avatar.OJOS["alerta"][0] == avatar.OJOS["error"][0] == "#E32636"  # rojo solo aquí
+    rojos = [e for e, (color, *_) in avatar.OJOS.items() if color == "#E32636"]
+    assert sorted(rojos) == ["alerta", "error"]
+
+
+def test_evento_inventado_falla_en_voz_alta():
+    with pytest.raises(ValueError):
+        avatar.siguiente_estado("reposo", "bailar")
+
+
+def test_sarcasmo_entrecierra_un_ojo_y_hablando_sigue_la_voz():
+    assert avatar.gesto("sarcasmo")[1] < 1
+    assert avatar.brillo_ojos("hablando", 0, pulso=1) > avatar.brillo_ojos("hablando", 0, pulso=0)
+
+
+def test_render_de_todos_los_estados_y_del_arranque():
+    a = avatar.Avatar(alto=80)
+    for estado in avatar.ESTADOS:
+        assert a.cuadro("core", "core", 1, estado, 0.3).size == a.tam
+    for p in (0, 0.5, 0.9, 1):
+        assert a.ensamblar("industrial", p).size == a.tam
+    # Al empezar el arranque no hay ojos encendidos: los ojos llegan al final.
+    assert a.ensamblar("core", 0.2).convert("L").getextrema()[1] < 200

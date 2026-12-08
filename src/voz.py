@@ -14,6 +14,7 @@ import math
 import os
 import queue
 import tempfile
+import threading
 import time
 import wave
 
@@ -218,6 +219,10 @@ def hablar(texto, al_palabra=None):
 
 # --- Escuchar ---
 
+# La cara lo activa al pulsar el indicador MIC: la grabación se corta ya.
+detener = threading.Event()
+
+
 def _grabar(al_nivel):
     # Graba por bloques hasta que fin_de_escucha lo diga. Devuelve
     # (bytes, niveles). al_nivel(rms) alimenta las ondas de la cara.
@@ -230,7 +235,7 @@ def _grabar(al_nivel):
     audio, niveles = bytearray(), []
     with sd.RawInputStream(samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16",
                            blocksize=tam, callback=recibir):
-        while not fin_de_escucha(niveles):
+        while not fin_de_escucha(niveles) and not detener.is_set():
             datos = bloques_q.get(timeout=3)  # el micro dejó de mandar: algo falló
             audio += datos
             niveles.append(nivel(datos))
@@ -247,6 +252,7 @@ def escuchar(al_nivel=None):
         return None, "La grabación de voz no está disponible en este equipo (falta sounddevice)."
     if sr is None:
         return None, "El reconocimiento de voz no está disponible (falta SpeechRecognition)."
+    detener.clear()
     try:
         audio, niveles = _grabar(al_nivel)
     except Exception:
@@ -259,6 +265,8 @@ def escuchar(al_nivel=None):
             audio, niveles = _grabar(al_nivel)
         except Exception as e:
             return None, causa_micro(e)
+    if detener.is_set():
+        return None, "Escucha detenida."
     if _es_silencio(audio):
         # Silencio digital: no es que hablara bajo, es que no entró sonido.
         return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "

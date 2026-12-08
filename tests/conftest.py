@@ -69,6 +69,7 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setattr(ojos, "capturar_camara", _sin_ojos)
     monkeypatch.setattr(ojos, "CARPETA_CAPTURAS", str(tmp_path / "capturas"))
     monkeypatch.setitem(ojos.turno, "mensaje", "")
+    monkeypatch.setattr(ojos, "bloqueado", {"camara": False, "pantalla": False})
     # OBSIDIAN: nunca la voz neuronal real (red) ni el preferencias.json real.
     monkeypatch.setattr(voz, "edge_tts", None)
     monkeypatch.setattr(preferencias, "RUTA", str(tmp_path / "preferencias.json"))
