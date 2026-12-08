@@ -9,6 +9,8 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
+import pytest
+
 import voz
 
 
@@ -79,17 +81,39 @@ def test_escuchar_sin_sr(monkeypatch):
     assert texto is None and "SpeechRecognition" in error
 
 
-class FakeAudio:
-    def tobytes(self):
-        return b"\x00\x00" * 100
+# OBSIDIAN: escuchar() ya no graba 5 s fijos con sd.rec, sino por bloques
+# (sd.RawInputStream) hasta que David deja de hablar. Los micrófonos falsos
+# imitan ese flujo: entregan bloques de 100 ms (1600 muestras int16).
+import array as _array
+
+
+def _bloque(amplitud):
+    return _array.array("h", [amplitud, -amplitud] * 800).tobytes()
+
+
+VOZ = [_bloque(0)] * 3 + [_bloque(3000)] * 10 + [_bloque(0)] * 25   # habla y calla 2,5 s
+SILENCIO = [_bloque(0)] * 90                                         # nunca habla
+
+
+class FakeStream:
+    def __init__(self, bloques, callback, **kw):
+        self.bloques, self.callback, self.kw = bloques, callback, kw
+
+    def __enter__(self):
+        for b in self.bloques:
+            self.callback(b, len(b) // 2, None, None)
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 class FakeSD:
-    def rec(self, n, samplerate, channels, dtype):
-        return FakeAudio()
+    def __init__(self, bloques=VOZ):
+        self.bloques = bloques
 
-    def wait(self):
-        pass
+    def RawInputStream(self, callback, **kw):
+        return FakeStream(self.bloques, callback, **kw)
 
 
 class FakeUnknown(Exception):
@@ -164,7 +188,7 @@ def test_escuchar_sin_respuesta_servicio(monkeypatch):
 
 def test_escuchar_sin_microfono(monkeypatch):
     class SDNoMic:
-        def rec(self, *a, **k):
+        def RawInputStream(self, *a, **k):
             raise OSError("sin micrófono")
 
         def wait(self):
@@ -182,11 +206,11 @@ class _SDQueFalla:
     def __init__(self, error, fallos=99):
         self.error, self.fallos, self.reinicios = error, fallos, 0
 
-    def rec(self, *a, **k):
+    def RawInputStream(self, callback, **kw):
         if self.fallos > 0:
             self.fallos -= 1
             raise self.error
-        return FakeAudio()
+        return FakeStream(VOZ, callback, **kw)
 
     def wait(self):
         pass
@@ -224,8 +248,99 @@ def test_microfono_que_vuelve_tras_reiniciar_portaudio(monkeypatch):
 
 
 def test_silencio_total_se_explica(monkeypatch):
-    # FakeAudio son ceros: silencio digital, no «hablaste bajo».
-    monkeypatch.setattr(voz, "sd", FakeSD())
+    # Solo ceros: silencio digital, no «hablaste bajo».
+    monkeypatch.setattr(voz, "sd", FakeSD(SILENCIO))
     monkeypatch.setattr(voz, "sr", FakeSR(error=FakeUnknown()))
     _, error = voz.escuchar()
     assert "grabó silencio total" in error and "Configuración > Sistema > Sonido" in error
+
+
+# --- OBSIDIAN: fin de frase por silencio (lógica pura, muestras simuladas) ---
+
+def test_no_corta_a_mitad_de_frase_con_pausas_cortas():
+    # Habla, pausa de 1 s (respirar), sigue hablando: no se corta.
+    niveles = [50] * 3 + [3000] * 10 + [50] * 10 + [3000] * 5
+    for n in range(1, len(niveles) + 1):
+        assert not voz.fin_de_escucha(niveles[:n]), n
+
+
+def test_cierra_tras_el_silencio_generoso():
+    niveles = [50] * 3 + [3000] * 10
+    assert not voz.fin_de_escucha(niveles + [50] * 17)  # 1,7 s: aún espera
+    assert voz.fin_de_escucha(niveles + [50] * 18)      # 1,8 s: terminó
+    assert 1.5 <= voz.SILENCIO_FIN <= 2.0
+
+
+def test_si_nunca_habla_se_rinde_y_hay_tope():
+    assert not voz.fin_de_escucha([50] * 79)
+    assert voz.fin_de_escucha([50] * 80)                 # 8 s sin hablar
+    assert voz.fin_de_escucha([3000] * int(voz.TOPE / voz.BLOQUE))  # 60 s hablando sin parar
+    assert voz.TOPE >= 45
+
+
+def test_el_umbral_sube_con_el_ruido_de_fondo():
+    # Un ventilador a 900 de RMS no cuenta como voz; hablar encima sí.
+    ruido = [900] * 30
+    assert not voz.hubo_voz(ruido)
+    assert voz.hubo_voz(ruido + [4000] * 5)
+
+
+def test_al_nivel_recibe_cada_bloque(monkeypatch):
+    niveles = []
+    monkeypatch.setattr(voz, "sd", FakeSD())
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="hola"))
+    assert voz.escuchar(al_nivel=niveles.append) == ("hola", None)
+    assert len(niveles) == 3 + 10 + 18 and max(niveles) > 2000  # cerró a los 1,8 s callado
+
+
+def test_nunca_hablo_lo_dice(monkeypatch):
+    bajo = [_bloque(200)] * 90  # hay sonido (no es silencio digital) pero no voz
+    monkeypatch.setattr(voz, "sd", FakeSD(bajo))
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="no debería"))
+    assert voz.escuchar() == (None, "No te oí hablar. Pulsa el micrófono y habla cuando veas las ondas.")
+
+
+# --- OBSIDIAN: voz neuronal, con la local de respaldo ---
+
+def test_voz_neuronal_con_los_ajustes_y_los_tiempos_de_palabra(monkeypatch):
+    recibido, palabras = {}, []
+
+    def _neural(texto, prefs, al_palabra):
+        recibido.update(texto=texto, voz=prefs["voz"], tono=prefs["voz_tono"])
+        assert voz.hablando["motor"] == "neural"  # la cara enciende el indicador de nube
+        al_palabra(0.4)
+
+    monkeypatch.setattr(voz, "edge_tts", object())
+    monkeypatch.setattr(voz, "_hablar_neural", _neural)
+    assert voz.hablar("Sistemas en línea.", al_palabra=palabras.append) is True
+    assert recibido == {"texto": "Sistemas en línea.", "voz": "es-ES-AlvaroNeural", "tono": "-6Hz"}
+    assert palabras == [0.4] and voz.hablando["motor"] is None
+
+
+def test_sin_red_cae_a_la_voz_de_windows(monkeypatch):
+    usadas = []
+    monkeypatch.setattr(voz, "edge_tts", object())
+    monkeypatch.setattr(voz, "_hablar_neural", lambda *a: (_ for _ in ()).throw(OSError("sin red")))
+    monkeypatch.setattr(voz, "pyttsx3", object())
+    monkeypatch.setattr(voz, "_hablar_sistema", lambda texto, al: usadas.append(texto))
+    assert voz.hablar("hola") is True and usadas == ["hola"]
+
+
+def test_voz_local_no_manda_nada_a_la_nube(monkeypatch):
+    import preferencias
+    preferencias.guardar(voz_local=True, voz="es-CO-GonzaloNeural")
+    monkeypatch.setattr(voz, "edge_tts", object())
+    monkeypatch.setattr(voz, "_hablar_neural", lambda *a: pytest.fail("no debe ir a la nube"))
+    monkeypatch.setattr(voz, "pyttsx3", object())
+    monkeypatch.setattr(voz, "_hablar_sistema", lambda texto, al: None)
+    assert voz.hablar("hola") is True
+
+
+def test_preferencias_con_defecto_y_tolerantes(tmp_path):
+    import preferencias
+    assert preferencias.cargar()["voz"] == "es-ES-AlvaroNeural"  # sin archivo: el defecto
+    open(preferencias.RUTA, "w").write('{"cerebro": "nemotron", "voz": 7, "voz_local": true}')
+    p = preferencias.cargar()
+    assert "cerebro" not in p and p["voz"] == "es-ES-AlvaroNeural" and p["voz_local"] is True
+    open(preferencias.RUTA, "w").write("roto{")
+    assert preferencias.cargar() == preferencias.DEFECTO

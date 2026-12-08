@@ -1,13 +1,28 @@
-# Capa de voz de Casper (Fase 5): hablar (TTS) y escuchar (STT).
-# Las tres librerías son opcionales: si alguna falta, la función
-# correspondiente avisa honestamente en vez de romper el programa.
+# Capa de voz de Casper (Fase 5; OBSIDIAN): hablar (TTS) y escuchar (STT).
+# Las librerías son opcionales: si alguna falta, la función correspondiente
+# avisa honestamente en vez de romper el programa.
+# - edge-tts: voces neuronales de Microsoft (las de «Leer en voz alta» de
+#   Edge), gratis y sin clave. El TEXTO que Casper dice viaja a Microsoft
+#   para sintetizarse: por eso la cara enciende el indicador de nube al
+#   hablar, y preferencias «voz_local» lo apaga. Sin red, la voz de Windows.
 # - pyttsx3: texto a voz offline, con las voces del sistema (SAPI en Windows).
 # - sounddevice: graba del micrófono (su rueda de Windows trae PortAudio).
 # - SpeechRecognition: convierte audio en texto (Google, gratis, sin clave).
 import array
+import ctypes
+import math
 import os
+import queue
 import tempfile
+import time
 import wave
+
+import preferencias
+
+try:
+    import edge_tts
+except Exception:
+    edge_tts = None
 
 try:
     import pyttsx3
@@ -24,14 +39,55 @@ try:
 except Exception:
     sd = None
 
-SEGUNDOS_ESCUCHA = 5
-MUESTRAS_POR_SEGUNDO = 44100
+MUESTRAS_POR_SEGUNDO = 16000  # de sobra para voz, y menos datos que 44,1 kHz
 UMBRAL_SILENCIO = 20  # amplitud int16 máxima por debajo de la cual el micro no captó nada
 
 AJUSTES_MICRO = ("Configuración > Sistema > Sonido > Entrada (elige el micrófono y mira "
                  "que la barra se mueva al hablar)")
 PRIVACIDAD_MICRO = ("Configuración > Privacidad y seguridad > Micrófono (activa «Permitir que "
                     "las aplicaciones de escritorio accedan al micrófono»)")
+
+# --- Fin de frase por silencio (8 dic: la escucha de 5 s fijos cortaba a David) ---
+BLOQUE = 0.1           # s por bloque de audio
+SILENCIO_FIN = 1.8     # s callado tras haber hablado: terminó la frase
+ESPERA_MAX = 8.0       # s esperando a que empiece a hablar
+TOPE = 60.0            # s máximos de una sola intervención
+UMBRAL_VOZ = 500       # RMS int16 mínimo para contar como voz
+FACTOR_RUIDO = 2.5     # la voz debe superar así el ruido de fondo del arranque
+
+
+def nivel(datos):
+    # RMS de un bloque int16 (bytes o algo con tobytes()).
+    crudo = datos if isinstance(datos, (bytes, bytearray)) else datos.tobytes()
+    muestras = array.array("h", crudo)
+    if not muestras:
+        return 0.0
+    return math.sqrt(sum(m * m for m in muestras) / len(muestras))
+
+
+def umbral_de_voz(niveles):
+    # El ruido de fondo es el bloque más bajo de los primeros: con un
+    # ventilador o el portátil zumbando, el umbral sube solo.
+    return max(UMBRAL_VOZ, FACTOR_RUIDO * min(niveles[:5])) if niveles else UMBRAL_VOZ
+
+
+def fin_de_escucha(niveles, bloque=BLOQUE):
+    # Pura: ¿se deja de grabar tras estos niveles (uno por bloque)? Se sigue
+    # mientras David hable; se cierra tras SILENCIO_FIN callado, si nunca
+    # empezó (ESPERA_MAX) o al TOPE.
+    n = len(niveles)
+    if n * bloque >= TOPE - 1e-9:
+        return True
+    umbral = umbral_de_voz(niveles)
+    con_voz = [i for i, v in enumerate(niveles) if v >= umbral]
+    if not con_voz:
+        return n * bloque >= ESPERA_MAX - 1e-9
+    return (n - 1 - con_voz[-1]) * bloque >= SILENCIO_FIN - 1e-9
+
+
+def hubo_voz(niveles):
+    umbral = umbral_de_voz(niveles)
+    return any(v >= umbral for v in niveles)
 
 
 def _nombre_micro():
@@ -45,7 +101,8 @@ def causa_micro(error):
     # Traduce el error de PortAudio a una causa concreta y a cómo resolverla.
     texto = str(error)
     t = texto.lower()
-    if "no default input" in t or "invalid device" in t or "invalid number of channels" in t             or "device unavailable" in t or "querying device -1" in t:
+    if ("no default input" in t or "invalid device" in t or "invalid number of channels" in t
+            or "device unavailable" in t or "querying device -1" in t):
         causa = "Windows no tiene un micrófono de entrada por defecto, o se desconectó"
         arreglo = AJUSTES_MICRO
     elif "access" in t or "denied" in t or "-9999" in t or "unanticipated host error" in t:
@@ -59,37 +116,130 @@ def causa_micro(error):
 
 def _es_silencio(audio):
     try:
-        muestras = array.array("h", audio.tobytes())
+        muestras = array.array("h", audio)
     except Exception:
         return False
     return not muestras or max(abs(m) for m in muestras) < UMBRAL_SILENCIO
 
 
-def hablar(texto):
+# --- Hablar ---
+
+def _hablar_neural(texto, prefs, al_palabra):
+    # Sintetiza con edge-tts (con la marca de tiempo de cada palabra) y lo
+    # reproduce con MCI de Windows (lee MP3 sin dependencias). Mientras
+    # suena, al_palabra(duración) avisa en el instante de cada palabra: así
+    # los ojos laten con la voz real, no con un seno inventado.
+    com = edge_tts.Communicate(texto, prefs["voz"], rate=prefs["voz_velocidad"],
+                               pitch=prefs["voz_tono"], boundary="WordBoundary")
+    audio, palabras = bytearray(), []
+    for trozo in com.stream_sync():
+        if trozo["type"] == "audio":
+            audio += trozo["data"]
+        elif trozo["type"] == "WordBoundary":
+            palabras.append((trozo["offset"] / 1e7, trozo["duration"] / 1e7))
+    if not audio:
+        raise RuntimeError("la voz neuronal no devolvió audio")
+    ruta = None
+    mci = ctypes.windll.winmm.mciSendStringW
+    alias = f"casper{os.getpid()}"
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+            f.write(audio)
+            ruta = f.name
+        if mci(f'open "{ruta}" type mpegvideo alias {alias}', None, 0, None):
+            raise RuntimeError("Windows no pudo abrir el audio (MCI)")
+        mci(f"play {alias}", None, 0, None)
+        estado, t0, i = ctypes.create_unicode_buffer(32), time.perf_counter(), 0
+        while True:
+            mci(f"status {alias} mode", estado, 32, None)
+            ahora = time.perf_counter() - t0
+            while i < len(palabras) and palabras[i][0] <= ahora:
+                if al_palabra:
+                    al_palabra(palabras[i][1])
+                i += 1
+            if estado.value != "playing" and ahora > 0.3:
+                break
+            time.sleep(0.02)
+    finally:
+        mci(f"close {alias}", None, 0, None)
+        if ruta and os.path.exists(ruta):
+            os.unlink(ruta)
+
+
+def _hablar_sistema(texto, al_palabra):
     # El motor se crea en cada llamada: es un poco más lento, pero evita
     # problemas de hilos (el motor no es seguro entre hilos) y no deja
     # un motor global a medio inicializar si algo falla.
-    if pyttsx3 is None:
-        return False
+    motor = pyttsx3.init()
+    motor.setProperty("rate", 165)  # algo más pausado: menos prisa, más presencia
+    # Si hay una voz en español instalada, usarla.
+    for voz in motor.getProperty("voices"):
+        nombre = voz.name.lower()
+        ident = voz.id.lower()
+        if "spanish" in nombre or "español" in nombre or "es-" in ident:
+            motor.setProperty("voice", voz.id)
+            break
+    if al_palabra and hasattr(motor, "connect"):
+        motor.connect("started-word", lambda name, location, length: al_palabra(0.25))
+    motor.say(texto)
+    motor.runAndWait()
+    motor.stop()
+
+
+# Qué motor está hablando ahora mismo ("neural" = nube de Microsoft,
+# "sistema" = local). La cara lo usa para el indicador de nube.
+hablando = {"motor": None}
+
+
+def hablar(texto, al_palabra=None):
+    # Devuelve True si se dijo algo. Primero la voz neuronal (salvo que
+    # David pidiera solo voz local); si falla (sin red, sin edge-tts), la
+    # de Windows. Nunca rompe a Casper.
+    prefs = preferencias.cargar()
     try:
-        motor = pyttsx3.init()
-        motor.setProperty("rate", 175)
-        # Si hay una voz en español instalada, usarla.
-        for voz in motor.getProperty("voices"):
-            nombre = voz.name.lower()
-            ident = voz.id.lower()
-            if "spanish" in nombre or "español" in nombre or "es-" in ident:
-                motor.setProperty("voice", voz.id)
-                break
-        motor.say(texto)
-        motor.runAndWait()
-        motor.stop()
-        return True
-    except Exception:
-        return False
+        if edge_tts is not None and not prefs["voz_local"]:
+            try:
+                hablando["motor"] = "neural"
+                _hablar_neural(texto, prefs, al_palabra)
+                return True
+            except Exception:
+                pass  # sin red o sin MCI: a la voz local
+        if pyttsx3 is None:
+            return False
+        try:
+            hablando["motor"] = "sistema"
+            _hablar_sistema(texto, al_palabra)
+            return True
+        except Exception:
+            return False
+    finally:
+        hablando["motor"] = None
 
 
-def escuchar(segundos=SEGUNDOS_ESCUCHA):
+# --- Escuchar ---
+
+def _grabar(al_nivel):
+    # Graba por bloques hasta que fin_de_escucha lo diga. Devuelve
+    # (bytes, niveles). al_nivel(rms) alimenta las ondas de la cara.
+    bloques_q = queue.Queue()
+    tam = int(MUESTRAS_POR_SEGUNDO * BLOQUE)
+
+    def recibir(indata, frames, tiempo, estado):
+        bloques_q.put(bytes(indata))
+
+    audio, niveles = bytearray(), []
+    with sd.RawInputStream(samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16",
+                           blocksize=tam, callback=recibir):
+        while not fin_de_escucha(niveles):
+            datos = bloques_q.get(timeout=3)  # el micro dejó de mandar: algo falló
+            audio += datos
+            niveles.append(nivel(datos))
+            if al_nivel:
+                al_nivel(niveles[-1])
+    return bytes(audio), niveles
+
+
+def escuchar(al_nivel=None):
     # Devuelve (texto, error): solo uno de los dos tiene valor.
     # Separar el éxito del error en dos valores es más claro que
     # devolver un mensaje que podría confundirse con una transcripción.
@@ -97,14 +247,8 @@ def escuchar(segundos=SEGUNDOS_ESCUCHA):
         return None, "La grabación de voz no está disponible en este equipo (falta sounddevice)."
     if sr is None:
         return None, "El reconocimiento de voz no está disponible (falta SpeechRecognition)."
-    def grabar():
-        audio = sd.rec(int(segundos * MUESTRAS_POR_SEGUNDO),
-                       samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16")
-        sd.wait()
-        return audio
-
     try:
-        audio = grabar()
+        audio, niveles = _grabar(al_nivel)
     except Exception:
         # PortAudio enumera los dispositivos al importarse: si la cara lleva
         # horas abierta y el micro cambió (auriculares, USB), la lista está
@@ -112,9 +256,15 @@ def escuchar(segundos=SEGUNDOS_ESCUCHA):
         try:
             sd._terminate()
             sd._initialize()
-            audio = grabar()
+            audio, niveles = _grabar(al_nivel)
         except Exception as e:
             return None, causa_micro(e)
+    if _es_silencio(audio):
+        # Silencio digital: no es que hablara bajo, es que no entró sonido.
+        return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "
+                      f"silenciado o desconectado? Revisa {AJUSTES_MICRO}.")
+    if not hubo_voz(niveles):
+        return None, "No te oí hablar. Pulsa el micrófono y habla cuando veas las ondas."
     # SpeechRecognition lee archivos WAV, no arreglos de audio:
     # guardamos uno temporal y lo borramos al final (finally).
     ruta = None
@@ -125,17 +275,13 @@ def escuchar(segundos=SEGUNDOS_ESCUCHA):
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(MUESTRAS_POR_SEGUNDO)
-            wf.writeframes(audio.tobytes())
+            wf.writeframes(audio)
         rec = sr.Recognizer()
         with sr.AudioFile(ruta) as fuente:
             datos = rec.record(fuente)
         texto = rec.recognize_google(datos, language="es-ES")
         return texto, None
     except sr.UnknownValueError:
-        if _es_silencio(audio):
-            # Silencio digital: no es que hablara bajo, es que no entró sonido.
-            return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "
-                          f"silenciado o desconectado? Revisa {AJUSTES_MICRO}.")
         return None, "No te entendí, ¿puedes repetir?"
     except sr.RequestError:
         return None, "El servicio de voz no responde (¿hay internet?)."

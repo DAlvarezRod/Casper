@@ -15,3 +15,5 @@ python-dotenv
 opencv-python-headless
 # Volumen del sistema exacto y verificado (Core Audio de Windows).
 pycaw; sys_platform == "win32"
+# OBSIDIAN: voz neuronal gratis (Edge); sin red, Casper usa la voz de Windows.
+edge-tts

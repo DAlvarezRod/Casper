@@ -24,6 +24,8 @@ import cerebro
 import investigacion
 import main
 import ojos
+import preferencias
+import voz
 from conectores import base as conectores_base
 from web import WebError
 
@@ -67,6 +69,9 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setattr(ojos, "capturar_camara", _sin_ojos)
     monkeypatch.setattr(ojos, "CARPETA_CAPTURAS", str(tmp_path / "capturas"))
     monkeypatch.setitem(ojos.turno, "mensaje", "")
+    # OBSIDIAN: nunca la voz neuronal real (red) ni el preferencias.json real.
+    monkeypatch.setattr(voz, "edge_tts", None)
+    monkeypatch.setattr(preferencias, "RUTA", str(tmp_path / "preferencias.json"))
     # Estado global de un turno a otro: el modelo usado y la forma manual.
     monkeypatch.setitem(agente.ultimo_turno, "modelos", [])
     monkeypatch.setitem(avatar.forma_manual, "forma", None)
