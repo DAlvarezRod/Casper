@@ -65,3 +65,7 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setattr(ojos, "capturar_camara", _sin_ojos)
     monkeypatch.setattr(ojos, "CARPETA_CAPTURAS", str(tmp_path / "capturas"))
     monkeypatch.setitem(ojos.turno, "mensaje", "")
+    # Nunca el volumen real de Windows: cada prueba pone sus altavoces falsos.
+    def _sin_altavoces():
+        raise OSError("volumen real bloqueado en las pruebas")
+    monkeypatch.setattr(main, "_altavoces", _sin_altavoces)

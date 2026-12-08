@@ -61,8 +61,12 @@ DEFINICIONES_HERRAMIENTAS = [
                  {"sitio": _texto("Nombre del sitio, por ejemplo 'youtube' o 'gmail'.")}, ["sitio"]),
     _herramienta("abrir_app", "Abre una aplicación de Windows.",
                  {"nombre": _texto("Nombre de la app: notepad, calculadora, paint, explorador, cmd, powershell.")}, ["nombre"]),
-    _herramienta("volumen", "Sube, baja o silencia el volumen.",
-                 {"nivel": _texto("Uno de: subir, bajar, silenciar.")}, ["nivel"]),
+    _herramienta("volumen", "Volumen del SISTEMA (Windows): lo pone a un porcentaje exacto, "
+                 "lo sube o baja 10 puntos, o lo silencia. Devuelve el nivel leído después: "
+                 "repite ese número, nunca afirmes un cambio que la herramienta no confirmó. "
+                 "Si David pide el volumen de Spotify, usa musica_volumen, no esta.",
+                 {"nivel": _texto("Un porcentaje de 0 a 100 (por ejemplo '100' o '40'), o uno de: "
+                                  "subir, bajar, silenciar, activar.")}, ["nivel"]),
     _herramienta("calcular", "Calcula una expresión matemática básica.",
                  {"expresion": _texto("Expresión como '15 * 3 + 2'.")}, ["expresion"]),
     _herramienta("azar", "Genera un número al azar entre un mínimo y un máximo.",
@@ -336,7 +340,10 @@ def responder(mensaje, ejecutores, usuario, contexto=None):
     # Pregunta al modelo y, si pide una herramienta, la ejecuta.
     # Devuelve el texto final, o None si el cerebro no está disponible.
     # contexto: {"historial": [(rol, texto)...], "hechos": [texto...]}.
+    # Con Nemotron elegido, este respaldo (sin bucle) usa Gemini.
     proveedor = os.environ.get("CASPER_LLM", "ollama").lower()
+    if proveedor == "nemotron":
+        proveedor = "gemini"
     try:
         if proveedor == "gemini":
             texto, llamada = _preguntar_gemini(mensaje, usuario, contexto)

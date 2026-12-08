@@ -174,3 +174,58 @@ def test_escuchar_sin_microfono(monkeypatch):
     monkeypatch.setattr(voz, "sr", FakeSR(resultado="hola"))
     texto, error = voz.escuchar()
     assert texto is None and "micrófono" in error
+
+
+# --- Micrófono (8 dic): el error dice la causa y cómo resolverla ---
+
+class _SDQueFalla:
+    def __init__(self, error, fallos=99):
+        self.error, self.fallos, self.reinicios = error, fallos, 0
+
+    def rec(self, *a, **k):
+        if self.fallos > 0:
+            self.fallos -= 1
+            raise self.error
+        return FakeAudio()
+
+    def wait(self):
+        pass
+
+    def _terminate(self):
+        self.reinicios += 1
+
+    def _initialize(self):
+        pass
+
+
+def test_microfono_sin_dispositivo_dice_causa_y_arreglo(monkeypatch):
+    sd = _SDQueFalla(OSError("Error querying device -1"))
+    monkeypatch.setattr(voz, "sd", sd)
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="hola"))
+    texto, error = voz.escuchar()
+    assert texto is None
+    assert "no tiene un micrófono de entrada por defecto" in error
+    assert "Error querying device -1" in error and "Configuración > Sistema > Sonido" in error
+    assert sd.reinicios == 1  # se reintentó una vez con la lista de dispositivos fresca
+
+
+def test_microfono_bloqueado_por_privacidad_lo_dice(monkeypatch):
+    monkeypatch.setattr(voz, "sd", _SDQueFalla(OSError("Unanticipated host error [PaErrorCode -9999]")))
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="hola"))
+    _, error = voz.escuchar()
+    assert "Privacidad y seguridad > Micrófono" in error
+
+
+def test_microfono_que_vuelve_tras_reiniciar_portaudio(monkeypatch):
+    # El micro cambió mientras la cara estaba abierta: al refrescar, graba.
+    monkeypatch.setattr(voz, "sd", _SDQueFalla(OSError("Invalid device"), fallos=1))
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="que hora es"))
+    assert voz.escuchar() == ("que hora es", None)
+
+
+def test_silencio_total_se_explica(monkeypatch):
+    # FakeAudio son ceros: silencio digital, no «hablaste bajo».
+    monkeypatch.setattr(voz, "sd", FakeSD())
+    monkeypatch.setattr(voz, "sr", FakeSR(error=FakeUnknown()))
+    _, error = voz.escuchar()
+    assert "grabó silencio total" in error and "Configuración > Sistema > Sonido" in error

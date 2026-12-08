@@ -414,3 +414,60 @@ def test_la_vision_tiene_prohibido_transcribir_credenciales(monkeypatch):
         assert "NUNCA transcribas contraseñas, claves, tokens" in sistema
         assert "aunque te pidan leer todo el texto" in sistema
         assert "hay credenciales visibles en tu pantalla" in sistema
+
+
+# --- Prueba en vivo del 8 dic: «¿de qué color es la camisa?» sin pedir la cámara ---
+# Diagnóstico: la puerta funcionó (esos mensajes no nombran la cámara) y el
+# modelo fingió haber mirado. Ahora la frase «miré tu cámara» solo sobrevive
+# si la herramienta capturó en ESE turno.
+
+def test_las_frases_del_8_dic_no_abren_la_camara(monkeypatch):
+    for mensaje in ("ahora dime como estoy vestido", "de que color es la camisa",
+                    "que celular tengo en mi mano"):
+        _pide(monkeypatch, mensaje)
+        assert ojos.ver_camara().startswith("ERROR: no capturo la cámara"), mensaje
+
+
+def test_no_dice_que_miro_si_la_camara_se_nego(monkeypatch):
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _bucle(monkeypatch, [("ver_camara", {}),
+                         "Miré tu cámara para responder. Llevas una camisa negra."])
+    r = main.process_message("de que color es la camisa")
+    assert camara == []
+    assert "Miré tu cámara" not in r and "camisa negra" in r
+    assert ojos.turno["mensaje"] == ""
+    assert "no miré la cámara ni la pantalla" in r
+
+
+def test_no_dice_que_miro_si_ni_siquiera_pidio_la_herramienta(monkeypatch):
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _bucle(monkeypatch, ["Al mirar con más detalle la cámara, se nota que es gris oscuro."])
+    r = main.process_message("no es negra, es gris")
+    assert camara == [] and "Al mirar" not in r and "no miré" in r
+
+
+def test_si_capturo_en_este_turno_puede_decirlo(monkeypatch):
+    camara = _capturas(monkeypatch, "capturar_camara")
+    _bucle(monkeypatch, [("ver_camara", {}), "Miré tu cámara: llevas una camiseta gris oscuro."],
+           descripcion="Una persona con camiseta gris oscuro.")
+    r = main.process_message("mira la camara y dime de que color es mi camisa")
+    assert len(camara) == 1 and r == "Miré tu cámara: llevas una camiseta gris oscuro."
+
+
+def test_frases_que_no_afirman_mirar_se_dejan_igual():
+    texto = "La cámara de tu portátil es de 720p. Si quieres, puedo mirar la pantalla."
+    assert agente.sin_mirada_fingida(texto, []) == texto
+
+
+def test_con_nemotron_de_cerebro_la_vision_sigue_en_gemini(monkeypatch):
+    _capturas(monkeypatch, "capturar_pantalla")
+    enviadas = _gemini_y_nemotron(
+        monkeypatch, gemini_bucle=[_llamada_gemini("hora")],
+        gemini_vision={"candidates": [{"content": {"parts": [{"text": "Veo un error en rojo."}]}}]},
+        nemotron=[_nemo_pide("ver_pantalla"), _nemo_dice("Tu pantalla muestra un error en rojo.")])
+    monkeypatch.setenv("CASPER_LLM", "nemotron")
+    assert main.process_message("mira mi pantalla") == "Tu pantalla muestra un error en rojo."
+    assert {d for d, c in enviadas if "inline_data" in c} == {"gemini"}  # imagen: solo Gemini
+    a_nvidia = [c for d, c in enviadas if d == "nvidia"]
+    assert len(a_nvidia) == 2 and not any("image/jpeg" in c for c in a_nvidia)
+    assert [d for d, c in enviadas if "inline_data" not in c] == ["nvidia", "nvidia"]  # bucle: todo Nemotron

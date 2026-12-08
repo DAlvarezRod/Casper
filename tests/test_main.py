@@ -148,13 +148,65 @@ def test_cmd_abrir_app(monkeypatch):
     assert "Qué aplicación" in main.cmd_abrir_app("")
 
 
-def test_cmd_volumen(monkeypatch):
-    from types import SimpleNamespace
-    pressed = []
-    monkeypatch.setattr(main, "pyautogui", SimpleNamespace(press=lambda k: pressed.append(k)))
-    assert main.cmd_volumen("subir") == "Volumen: subir"
-    assert pressed == ["volumeup"]
+class _Altavoces:
+    # Endpoint de volumen de Windows simulado (la interfaz de pycaw).
+    def __init__(self, nivel=0.46, silencio=0, ignora=False):
+        self.nivel, self.silencio, self.ignora = nivel, silencio, ignora
+
+    def GetMasterVolumeLevelScalar(self):
+        return self.nivel
+
+    def SetMasterVolumeLevelScalar(self, v, _ctx):
+        if not self.ignora:
+            self.nivel = v
+
+    def GetMute(self):
+        return self.silencio
+
+    def SetMute(self, m, _ctx):
+        if not self.ignora:
+            self.silencio = m
+
+
+def _altavoces(monkeypatch, **kw):
+    a = _Altavoces(**kw)
+    monkeypatch.setattr(main, "_altavoces", lambda: a)
+    return a
+
+
+def test_volumen_a_un_porcentaje_exacto_y_verificado(monkeypatch):
+    a = _altavoces(monkeypatch, nivel=0.34, silencio=1)
+    assert main.cmd_volumen("100") == "Volumen del sistema: 100% (antes 34%, comprobado)."
+    assert a.nivel == 1.0 and a.silencio == 0  # subir en silencio no se oiría: se quita
+    assert main.cmd_volumen("40%") == "Volumen del sistema: 40% (antes 100%, comprobado)."
+    assert main.process_message("volumen 75") == "Volumen del sistema: 75% (antes 40%, comprobado)."
+
+
+def test_volumen_subir_bajar_y_limites(monkeypatch):
+    a = _altavoces(monkeypatch, nivel=0.95)
+    assert "100%" in main.cmd_volumen("subir")  # no pasa de 100
+    a.nivel = 0.05
+    assert "0%" in main.cmd_volumen("bajar")
     assert "Uso" in main.cmd_volumen("turbo")
+
+
+def test_volumen_nunca_afirma_un_cambio_que_no_ocurrio(monkeypatch):
+    # El fallo del 8 dic: dijo «le subí el volumen» y no cambió nada.
+    _altavoces(monkeypatch, nivel=0.34, ignora=True)
+    r = main.cmd_volumen("100")
+    assert r.startswith("ERROR") and "quedó en 34%" in r
+
+
+def test_volumen_sin_acceso_al_audio_lo_dice(monkeypatch):
+    r = main.cmd_volumen("50")  # el conftest bloquea los altavoces reales
+    assert r.startswith("ERROR: no pude controlar el volumen del sistema")
+
+
+def test_silenciar_y_activar(monkeypatch):
+    a = _altavoces(monkeypatch)
+    assert main.cmd_volumen("silenciar") == "Sistema silenciado (comprobado)."
+    assert a.silencio == 1
+    assert "activado" in main.cmd_volumen("activar") and a.silencio == 0
 
 
 def test_cmd_bloquear_windows(monkeypatch):

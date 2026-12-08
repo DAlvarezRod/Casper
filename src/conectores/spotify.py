@@ -2,11 +2,12 @@
 # reversible y de bajo riesgo: sin confirmación. Crear listas o cambiarlas
 # es escritura: se propone y se hace solo tras el "si" de David.
 # Ojo: controlar la reproducción exige Spotify Premium (lo dice la API).
+import time
 import unicodedata
 
 from web import WebError
 
-from .base import Conector, herramienta, texto
+from .base import Conector, entero, herramienta, texto
 
 
 def _plano(s):
@@ -40,6 +41,9 @@ class Spotify(Conector):
                         "nombre) o una canción/artista. Vacío = reanudar.", self.reproducir,
                         {"que": texto("Opcional: nombre de una lista suya, o canción/artista.")}),
             herramienta("musica_pausar", "Pausa la música de Spotify.", self.pausar),
+            herramienta("musica_volumen", "Pone el volumen de SPOTIFY (no el de Windows) a un "
+                        "porcentaje exacto. Devuelve el nivel leído después del cambio.",
+                        self.volumen, {"porcentaje": entero("De 0 a 100.")}, ["porcentaje"]),
             herramienta("musica_crear_lista", "Crea una lista privada en Spotify. NO la crea al "
                         "instante: David confirma con sí o no.", self.crear_lista,
                         {"nombre": texto("Nombre de la lista.")}, ["nombre"], escritura=True,
@@ -116,6 +120,32 @@ class Spotify(Conector):
 
     def pausar(self):
         return self._reproductor("PUT", "me/player/pause") or "Pausado."
+
+    def volumen(self, porcentaje):
+        # Volumen propio de Spotify en el dispositivo que suena, por la API
+        # (exige Premium). Se lee después: nunca se afirma sin comprobar.
+        objetivo = max(0, min(100, int(porcentaje)))
+        dispositivos = (self.http("GET", "me/player/devices") or {}).get("devices", [])
+        if not dispositivos:
+            return SIN_DISPOSITIVO
+        d = next((d for d in dispositivos if d.get("is_active")), dispositivos[0])
+        nombre = d.get("name") or "tu dispositivo"
+        if d.get("supports_volume") is False:
+            return (f"ERROR: Spotify no permite cambiar el volumen de «{nombre}» desde otras "
+                    "apps (pasa con algunos móviles y altavoces).")
+        try:
+            self.http("PUT", "me/player/volume",
+                      params={"volume_percent": objetivo, "device_id": d["id"]})
+        except WebError as e:
+            extra = f" {SIN_PREMIUM}" if "HTTP 403" in str(e) else ""
+            return f"ERROR: Spotify rechazó el cambio de volumen: {e}{extra}"
+        real = None
+        for intento in range(3):  # Spotify aplica el cambio con un pequeño retraso
+            real = ((self.http("GET", "me/player") or {}).get("device") or {}).get("volume_percent")
+            if real == objetivo:
+                return f"Volumen de Spotify en «{nombre}»: {real}% (comprobado)."
+            time.sleep(0.5)
+        return f"ERROR: le pedí a Spotify el {objetivo}% pero quedó en {real}%."
 
     # -- escritura: solo tras el "si" de David --
     def crear_lista(self, nombre):

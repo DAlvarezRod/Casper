@@ -17,8 +17,10 @@
 # lo que tenga: nunca se queda callado ni entra en bucle.
 import json
 import os
+import re
 import sys
 import time
+import unicodedata
 
 import cerebro
 
@@ -153,8 +155,12 @@ def _de_openai(datos):
 
 class _Gemini:
     # La conversación de un turno en el formato nativo de Gemini.
-    def __init__(self, sistema, mensajes):
+    def __init__(self, sistema, mensajes, solo_nemotron=False):
         _, self.contents = cerebro.a_contents(mensajes)
+        # Cerebro elegido = Nemotron (CASPER_LLM=nemotron): todos los pasos van
+        # ahí. Si falla una vez, el resto del turno va en Gemini y se dice.
+        self.solo_nemotron = solo_nemotron
+        self.nemotron_caido = False
         self.sistema = {"parts": [{"text": sistema}]}
         self.modelos = []  # qué modelo respondió cada paso (para depurar y probar)
         self.pro_caido = False  # si la escalada (Pro o Nemotron) falla una vez, no se reintenta
@@ -170,9 +176,16 @@ class _Gemini:
             self.contents[-1]["parts"].append({"text": AVISO_PRESUPUESTO})
         base = modelo_para(0)
         modelo = base if self.pro_caido else modelo_para(pasos)
-        if self.gemini_caido:
+        if self.gemini_caido or (self.solo_nemotron and not self.nemotron_caido):
             modelo = cerebro.modelo_nemotron()
-        if modelo == base:
+        if self.solo_nemotron and not self.nemotron_caido and not self.gemini_caido:
+            try:
+                datos = self._llamar(cuerpo, modelo, final)
+            except cerebro.WebError as e:
+                _debug(f"{modelo} falló ({str(e)[:60]}...); el turno sigue en {base}")
+                self.nemotron_caido = True
+                datos, modelo = self._base(cuerpo, base, final)
+        elif modelo == base:
             datos, modelo = self._base(cuerpo, base, final)
         else:
             try:
@@ -225,7 +238,7 @@ class _Gemini:
             except cerebro.WebError as e:
                 error = e
         sirve = _gemini_no_sirve_hoy(error) or "HTTP 503" in str(error)
-        if not os.environ.get("NVIDIA_API_KEY") or not sirve:
+        if not os.environ.get("NVIDIA_API_KEY") or not sirve or self.nemotron_caido:
             raise error
         nemotron = cerebro.modelo_nemotron()
         _debug(f"{base} falló ({str(error)[:60]}...); respaldo en {nemotron}")
@@ -288,6 +301,35 @@ def _ejecutar(nombre, argumentos, ejecutores, fallos):
     return error, False
 
 
+# Prueba en vivo (8 dic): «¿de qué color es la camisa?» no pedía la cámara,
+# la puerta de ojos.py se negó bien, y aun así el modelo contestó «Miré tu
+# cámara» con lo que recordaba del turno anterior. Decir que se miró solo
+# vale si la herramienta capturó en ESTE turno; si no, la frase se quita.
+_DICE_QUE_MIRO = re.compile(
+    r"\b(?:mire|he mirado|acabo de mirar|al mirar|mirando|revise|observe|vi|veo|capture|tome)\b"
+    r"[^.!?\n]{0,40}\b(?:camara|webcam|pantalla|fotograma|captura)")
+_OJOS = ("ver_pantalla", "ver_camara")
+NOTA_SIN_MIRAR = ("(En este mensaje no miré la cámara ni la pantalla: respondo con lo que ya "
+                  "sabía. Si quieres que mire ahora, pídemelo: «mira la cámara».)")
+
+
+def _plano(texto):
+    texto = unicodedata.normalize("NFD", texto.lower())
+    return "".join(c for c in texto if unicodedata.category(c) != "Mn")
+
+
+def sin_mirada_fingida(texto, hecho):
+    # hecho: [(herramienta, resultado, ok)] del turno. Una captura real
+    # devuelve una descripción, no "ERROR:".
+    if any(n in _OJOS and ok and not r.startswith("ERROR") for n, r, ok in hecho):
+        return texto
+    frases = re.split(r"(?<=[.!?])\s+|\n+", texto)
+    limpias = [f for f in frases if not _DICE_QUE_MIRO.search(_plano(f))]
+    if len(limpias) == len(frases):
+        return texto
+    return (" ".join(f for f in limpias if f.strip()) + "\n" + NOTA_SIN_MIRAR).strip()
+
+
 def _lo_que_hice(hecho):
     # Respuesta de emergencia construida SOLO con resultados reales.
     lineas = [f"- {n}: {r[:200]}" if ok else f"- {n}: no funcionó ({r[:120]})"
@@ -306,7 +348,20 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or []) + REGLAS_AGENTE
     mensajes = cerebro._mensajes(mensaje, usuario, contexto)
     proveedor = os.environ.get("CASPER_LLM", "ollama").lower()
-    conv = _Gemini(sistema, mensajes) if proveedor == "gemini" else _Ollama(sistema, mensajes)
+    if proveedor in ("gemini", "nemotron"):
+        conv = _Gemini(sistema, mensajes, solo_nemotron=proveedor == "nemotron")
+    else:
+        conv = _Ollama(sistema, mensajes)
+    texto = _turno(conv, ejecutores, max_pasos)
+    if texto and getattr(conv, "nemotron_caido", False):
+        texto = AVISO_NEMOTRON_CAIDO + texto
+    return texto
+
+
+AVISO_NEMOTRON_CAIDO = "(Nemotron no respondió; esta vez contesté con Gemini.)\n"
+
+
+def _turno(conv, ejecutores, max_pasos):
     hecho, fallos, pasos = [], {}, 0
     while True:
         final = pasos >= max_pasos
@@ -323,7 +378,7 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
                f"{[n for n, _ in llamadas] or 'respuesta final'}")
         if not llamadas or final:
             if texto:
-                return texto
+                return sin_mirada_fingida(texto, hecho)
             return _lo_que_hice(hecho) if hecho else None
         resultados = []
         for nombre, argumentos in llamadas:

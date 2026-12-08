@@ -599,7 +599,7 @@ def test_nemotron_recibe_todas_las_herramientas_del_bucle(monkeypatch):
     assert {"investigar", "wikipedia", "correo_leer", "calendario_eventos",
             "musica_reproducir", "github_issues", "drive_leer",
             "ver_pantalla", "ver_camara"} <= nemotron  # Fase 15
-    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 45
+    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 46  # + musica_volumen
 
 
 # --- Gemini saturado (HTTP 503): un reintento y, si persiste, Nemotron ---
@@ -648,3 +648,41 @@ def test_503_persistente_y_nemotron_caido_sube_el_503_original(monkeypatch):
     _red(monkeypatch, [SATURADO], [WebError("El servicio devolvió un error (HTTP 500).")])
     with pytest.raises(WebError, match="HTTP 503"):
         agente.pensar("hola", _ejecutores([]), USUARIO)
+
+
+# --- Nemotron como cerebro elegido (CASPER_LLM=nemotron, «Cambiar cerebro») ---
+
+def test_con_nemotron_elegido_todos_los_pasos_van_a_nemotron(monkeypatch, tmp_path):
+    llamadas = _red(monkeypatch, [_texto("no debería llamarse")],
+                    [_nemo_llamada("hora", {}), _nemo_texto("Son las 10:00, David.")])
+    monkeypatch.setenv("CASPER_LLM", "nemotron")
+    registro = []
+    r = agente.pensar("que hora es", _ejecutores(registro), USUARIO)
+    assert r == "Son las 10:00, David."
+    assert registro == [("hora", {})]
+    assert [(q, m) for q, m, *_ in llamadas] == [("nemotron", NEMO), ("nemotron", NEMO)]
+
+
+def test_nemotron_elegido_que_falla_cae_a_gemini_y_lo_dice(monkeypatch):
+    llamadas = _red(monkeypatch, [_texto("Son las 10:00.")],
+                    [WebError("El servicio devolvió un error (HTTP 500).")])
+    monkeypatch.setenv("CASPER_LLM", "nemotron")
+    r = agente.pensar("que hora es", _ejecutores([]), USUARIO)
+    assert r == agente.AVISO_NEMOTRON_CAIDO + "Son las 10:00."
+    assert r.startswith("(Nemotron no respondió; esta vez contesté con Gemini.)")
+    assert [q for q, *_ in llamadas] == ["nemotron", "gemini"]  # una vez y no se reintenta
+
+
+def test_nemotron_elegido_sin_clave_cae_a_gemini(monkeypatch):
+    llamadas = _red(monkeypatch, [_texto("Hola, David.")], [_nemo_texto("no")], clave=False)
+    monkeypatch.setenv("CASPER_LLM", "nemotron")
+    assert agente.pensar("hola", _ejecutores([]), USUARIO).endswith("Hola, David.")
+    assert [q for q, *_ in llamadas] == ["gemini"]
+
+
+def test_nemotron_elegido_y_gemini_caidos_no_reintenta_nemotron(monkeypatch):
+    llamadas = _red(monkeypatch, [SIN_RED], [WebError("El servicio devolvió un error (HTTP 500).")])
+    monkeypatch.setenv("CASPER_LLM", "nemotron")
+    with pytest.raises(WebError):
+        agente.pensar("hola", _ejecutores([]), USUARIO)  # main responde con el despachador
+    assert [q for q, *_ in llamadas] == ["nemotron", "gemini"]

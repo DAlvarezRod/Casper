@@ -469,3 +469,44 @@ def test_spotify_sin_esa_lista_lo_dice_claro(monkeypatch):
     r = _ejecutar("musica_reproducir", que="estudio")
     assert "no tienes una lista llamada «estudio»" in r
     assert "DÁKITI" in r
+
+
+# --- Volumen de Spotify (8 dic): por la API y comprobado ---
+
+def test_spotify_volumen_exacto_y_comprobado(monkeypatch):
+    _conectar("spotify")
+    llamadas = _http(monkeypatch, [
+        ("GET", "me/player/devices", {"devices": [{"id": "pc", "name": "PORTATIL", "is_active": True,
+                                                   "supports_volume": True}]}),
+        ("PUT", "me/player/volume", None),
+        ("GET", "me/player", {"device": {"volume_percent": 100}}),
+    ])
+    assert _ejecutar("musica_volumen", porcentaje=100) == "Volumen de Spotify en «PORTATIL»: 100% (comprobado)."
+    put = [kw for m, u, kw in llamadas if m == "PUT"][0]
+    assert put["params"] == {"volume_percent": 100, "device_id": "pc"}
+
+
+def test_spotify_volumen_que_no_cambia_no_se_afirma(monkeypatch):
+    _conectar("spotify")
+    monkeypatch.setattr("conectores.spotify.time.sleep", lambda s: None)
+    _http(monkeypatch, [
+        ("GET", "me/player/devices", {"devices": [{"id": "pc", "name": "PORTATIL", "is_active": True}]}),
+        ("PUT", "me/player/volume", None),
+        ("GET", "me/player", {"device": {"volume_percent": 30}}),
+    ])
+    r = _ejecutar("musica_volumen", porcentaje=40)
+    assert r.startswith("ERROR") and "quedó en 30%" in r
+
+
+def test_spotify_volumen_rechazado_dice_la_causa(monkeypatch):
+    _conectar("spotify")
+    _http(monkeypatch, [
+        ("GET", "me/player/devices", {"devices": [{"id": "m", "name": "Móvil", "is_active": True}]}),
+        ("PUT", "me/player/volume", WebError("El servicio devolvió un error (HTTP 403). "
+                                             "Detalle: VOLUME_CONTROL_DISALLOW")),
+    ])
+    r = _ejecutar("musica_volumen", porcentaje=40)
+    assert r.startswith("ERROR: Spotify rechazó") and "VOLUME_CONTROL_DISALLOW" in r
+    _http(monkeypatch, [("GET", "me/player/devices", {"devices": [
+        {"id": "m", "name": "Altavoz", "is_active": True, "supports_volume": False}]})])
+    assert "no permite cambiar el volumen de «Altavoz»" in _ejecutar("musica_volumen", porcentaje=40)

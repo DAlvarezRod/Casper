@@ -4,6 +4,7 @@
 # - pyttsx3: texto a voz offline, con las voces del sistema (SAPI en Windows).
 # - sounddevice: graba del micrófono (su rueda de Windows trae PortAudio).
 # - SpeechRecognition: convierte audio en texto (Google, gratis, sin clave).
+import array
 import os
 import tempfile
 import wave
@@ -25,6 +26,43 @@ except Exception:
 
 SEGUNDOS_ESCUCHA = 5
 MUESTRAS_POR_SEGUNDO = 44100
+UMBRAL_SILENCIO = 20  # amplitud int16 máxima por debajo de la cual el micro no captó nada
+
+AJUSTES_MICRO = ("Configuración > Sistema > Sonido > Entrada (elige el micrófono y mira "
+                 "que la barra se mueva al hablar)")
+PRIVACIDAD_MICRO = ("Configuración > Privacidad y seguridad > Micrófono (activa «Permitir que "
+                    "las aplicaciones de escritorio accedan al micrófono»)")
+
+
+def _nombre_micro():
+    try:
+        return sd.query_devices(kind="input")["name"]
+    except Exception:
+        return "el micrófono por defecto"
+
+
+def causa_micro(error):
+    # Traduce el error de PortAudio a una causa concreta y a cómo resolverla.
+    texto = str(error)
+    t = texto.lower()
+    if "no default input" in t or "invalid device" in t or "invalid number of channels" in t             or "device unavailable" in t or "querying device -1" in t:
+        causa = "Windows no tiene un micrófono de entrada por defecto, o se desconectó"
+        arreglo = AJUSTES_MICRO
+    elif "access" in t or "denied" in t or "-9999" in t or "unanticipated host error" in t:
+        causa = "Windows bloqueó el acceso o el micrófono lo tiene otra app en modo exclusivo"
+        arreglo = PRIVACIDAD_MICRO + "; y cierra apps que lo usen (Discord, Teams, OBS)"
+    else:
+        causa = "el sistema de audio rechazó la grabación"
+        arreglo = AJUSTES_MICRO
+    return f"No pude acceder al micrófono: {causa} ({texto}). Cómo resolverlo: {arreglo}."
+
+
+def _es_silencio(audio):
+    try:
+        muestras = array.array("h", audio.tobytes())
+    except Exception:
+        return False
+    return not muestras or max(abs(m) for m in muestras) < UMBRAL_SILENCIO
 
 
 def hablar(texto):
@@ -59,12 +97,24 @@ def escuchar(segundos=SEGUNDOS_ESCUCHA):
         return None, "La grabación de voz no está disponible en este equipo (falta sounddevice)."
     if sr is None:
         return None, "El reconocimiento de voz no está disponible (falta SpeechRecognition)."
-    try:
+    def grabar():
         audio = sd.rec(int(segundos * MUESTRAS_POR_SEGUNDO),
                        samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16")
         sd.wait()
+        return audio
+
+    try:
+        audio = grabar()
     except Exception:
-        return None, "No pude acceder al micrófono."
+        # PortAudio enumera los dispositivos al importarse: si la cara lleva
+        # horas abierta y el micro cambió (auriculares, USB), la lista está
+        # vieja. Se reinicia una vez y se reintenta antes de rendirse.
+        try:
+            sd._terminate()
+            sd._initialize()
+            audio = grabar()
+        except Exception as e:
+            return None, causa_micro(e)
     # SpeechRecognition lee archivos WAV, no arreglos de audio:
     # guardamos uno temporal y lo borramos al final (finally).
     ruta = None
@@ -82,6 +132,10 @@ def escuchar(segundos=SEGUNDOS_ESCUCHA):
         texto = rec.recognize_google(datos, language="es-ES")
         return texto, None
     except sr.UnknownValueError:
+        if _es_silencio(audio):
+            # Silencio digital: no es que hablara bajo, es que no entró sonido.
+            return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "
+                          f"silenciado o desconectado? Revisa {AJUSTES_MICRO}.")
         return None, "No te entendí, ¿puedes repetir?"
     except sr.RequestError:
         return None, "El servicio de voz no responde (¿hay internet?)."

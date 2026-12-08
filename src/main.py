@@ -291,16 +291,47 @@ def cmd_abrir_app(nombre):
     return f"Abriendo {nombre}..."
 
 
+def _altavoces():
+    # Volumen maestro de Windows (Core Audio vía pycaw). Cada hilo que toca
+    # COM debe inicializarlo: la cara llama desde hilos de fondo.
+    import comtypes
+    from pycaw.pycaw import AudioUtilities
+    comtypes.CoInitialize()
+    return AudioUtilities.GetSpeakers().EndpointVolume
+
+
+PASO_VOLUMEN = 10  # puntos que mueve "subir" o "bajar"
+
+
 def cmd_volumen(nivel):
-    # pyautogui simula la pulsación de las teclas multimedia del teclado.
-    teclas = {"subir": "volumeup", "bajar": "volumedown", "silenciar": "volumemute"}
-    tecla = teclas.get(nivel)
-    if tecla is None:
-        return "Uso: volumen subir | volumen bajar | volumen silenciar"
-    if pyautogui is None:
-        return "El control de volumen no está disponible en este equipo."
-    pyautogui.press(tecla)
-    return f"Volumen: {nivel}"
+    # Antes se pulsaba la tecla multimedia (+2 %) y se respondía "Volumen:
+    # subir" sin mirar nada: Casper llegó a jurar que lo subió sin cambio.
+    # Ahora se fija el nivel y se LEE después: solo se afirma lo comprobado.
+    nivel = str(nivel or "").strip().rstrip("%").strip()
+    if not nivel:
+        return "Uso: volumen <0-100> | volumen subir | volumen bajar | volumen silenciar | volumen activar"
+    if nivel not in ("subir", "bajar", "silenciar", "activar") and not nivel.isdigit():
+        return "Uso: volumen <0-100> | volumen subir | volumen bajar | volumen silenciar | volumen activar"
+    try:
+        vol = _altavoces()
+        antes = round(vol.GetMasterVolumeLevelScalar() * 100)
+        if nivel in ("silenciar", "activar"):
+            vol.SetMute(1 if nivel == "silenciar" else 0, None)
+            silenciado = bool(vol.GetMute())
+            if silenciado != (nivel == "silenciar"):
+                return "ERROR: pedí cambiar el silencio del sistema y Windows no lo aplicó."
+            return "Sistema silenciado (comprobado)." if silenciado else                 f"Sonido del sistema activado, volumen en {antes}% (comprobado)."
+        objetivo = {"subir": antes + PASO_VOLUMEN, "bajar": antes - PASO_VOLUMEN}.get(nivel)
+        objetivo = max(0, min(100, int(nivel) if objetivo is None else objetivo))
+        vol.SetMasterVolumeLevelScalar(objetivo / 100, None)
+        if objetivo > 0:
+            vol.SetMute(0, None)  # subir con el sistema en silencio no se oiría
+        despues = round(vol.GetMasterVolumeLevelScalar() * 100)
+    except Exception as e:
+        return f"ERROR: no pude controlar el volumen del sistema ({e})."
+    if despues != objetivo:
+        return f"ERROR: pedí el volumen del sistema al {objetivo}% pero quedó en {despues}%."
+    return f"Volumen del sistema: {despues}% (antes {antes}%, comprobado)."
 
 
 def cmd_bloquear():
@@ -488,7 +519,7 @@ def cmd_ayuda():
         "CEREBRO: si no entiendo un comando, le pregunto al modelo (Ollama local o Gemini).\n"
         "MEMORIA: recuerda que <hecho>, que sabes de mi, olvida <n>\n"
         "SISTEMA: estado del sistema, bateria, captura de pantalla, "
-        "abrir app <nombre>, volumen <subir|bajar|silenciar>, bloquear, apagar, reiniciar, limpiar\n"
+        "abrir app <nombre>, volumen <0-100|subir|bajar|silenciar>, bloquear, apagar, reiniciar, limpiar\n"
         "NOTAS: nota <texto>, ver notas, borrar nota <n>\n"
         "TAREAS: tarea <texto>, ver tareas, completar tarea <n>\n"
         "RECORDATORIOS: recuerdame <texto> en <N> minutos|horas, ver recordatorios, cancelar recordatorio <n>\n"

@@ -123,7 +123,8 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
     if not _lo_pidio(patron):
         return (f"ERROR: no capturo la {que} porque David no lo pidió en este mensaje. "
                 f"Solo se mira la {que} cuando él lo pide explícitamente.")
-    if os.environ.get("CASPER_LLM", "ollama").lower() != "gemini":
+    # Con Nemotron de cerebro se mira igual, con Gemini: la imagen nunca va a NVIDIA.
+    if os.environ.get("CASPER_LLM", "ollama").lower() not in ("gemini", "nemotron"):
         # Ollama es solo texto: no hay imagen que mirar, y no se inventa.
         return (f"ERROR: no puedo ver la {que} con el cerebro local (Ollama solo entiende "
                 "texto). Para ver, cambia a Gemini: CASPER_LLM=gemini en el .env.")

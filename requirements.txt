@@ -13,3 +13,5 @@ audioop-lts; python_version >= "3.13"
 python-dotenv
 # Fase 15: un fotograma de la cámara (sin GUI: Casper no abre ventanas de OpenCV).
 opencv-python-headless
+# Volumen del sistema exacto y verificado (Core Audio de Windows).
+pycaw; sys_platform == "win32"
