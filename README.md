@@ -81,13 +81,13 @@ la velocidad?"). Si el cerebro no está disponible, Casper contesta como antes.
 
 1. Instala Ollama desde https://ollama.com
 2. Descarga el modelo: `ollama pull qwen2.5:3b`
-3. Listo: `CASPER_LLM=ollama` es el valor por defecto.
+3. Listo: sin `GEMINI_API_KEY`, Casper usa Ollama.
 
 **Opción B — Gemini (nube, gratis con clave):**
 
 1. Crea una clave gratis en https://aistudio.google.com/app/apikey
-2. Copia `.env.example` a `.env` y pon `CASPER_LLM=gemini` y tu
-   `GEMINI_API_KEY`.
+2. Copia `.env.example` a `.env` y pon tu `GEMINI_API_KEY`: desde
+   OBSIDIAN, Casper elige el modelo solo (ver más abajo).
 
 El modelo por defecto es `gemini-3.5-flash-lite`: los modelos 2.5 se
 retiran el 1 de diciembre de 2026 y sus peticiones se redirigen a Gemini
@@ -112,6 +112,44 @@ significa que tengo cuántos años?" devolvía la fecha cruda porque el
 modelo había llamado a `fecha` para calcular la edad. Si la segunda
 llamada falla, se devuelve el resultado crudo. El prompt también fija la
 identidad: Casper es Casper, creado por David — nunca un modelo de Google.
+
+## OBSIDIAN — Cerebro autónomo, cara y voz
+
+**Cerebro autónomo.** Ya no hay botón «Cambiar cerebro»: Casper elige el
+modelo en cada mensaje (`agente.elegir_cerebro`, una función pura):
+
+| La tarea | Modelo |
+|---|---|
+| Visión (cámara, pantalla) y datos personales (correo, calendario, Drive, memoria) | Gemini, siempre |
+| Razonamiento duro, análisis largo, código, síntesis | Nemotron desde el inicio (o Gemini Pro si `GEMINI_MODEL_PRO` está) |
+| Conversación diaria y datos rápidos | Gemini Flash-Lite (con la escalada de siempre si usa muchas herramientas) |
+| Sin `GEMINI_API_KEY`, o sin red | Ollama local, si está; si no, error honesto |
+
+Nemotron (NVIDIA registra lo que recibe) solo ve el mensaje actual: nunca
+el historial ni los hechos de la memoria, y si el turno lee correo,
+calendario, Drive o la cámara, lo que queda del turno no va a NVIDIA. La
+barra superior de la cara muestra el modelo activo, y si preguntas qué
+modelo usó, Casper lo dice.
+
+**Vía de emergencia:** `CASPER_LLM=ollama|gemini|nemotron` en el `.env`
+fuerza un cerebro (por si uno se porta mal). Sin interfaz: déjala
+comentada para que Casper elija solo.
+
+**Cara.** `.venv\Scripts\python.exe -m src.cara`. Paleta, tipografías y
+tiempos en `src/diseno.py`; el rostro, sus cuatro formas y su máquina de
+estados en `src/avatar.py`. Las fuentes (Space Grotesk, IBM Plex Mono,
+Inter, Rajdhani; licencia OFL) vienen en `assets/fonts/` y se cargan solo
+para Casper, sin instalarlas en Windows; si faltaran, se usan Bahnschrift,
+Consolas y Segoe UI.
+
+**Voz.** Por defecto, la voz neuronal `es-ES-AlvaroNeural` de Microsoft
+(gratis, vía `edge-tts`), un poco más lenta y grave. Se cambia en la cara:
+Configuración → Voz (Álvaro, Jorge, Gonzalo, Tomás o «solo voz de
+Windows»), o en `preferencias.json` (`voz`, `voz_velocidad`, `voz_tono`,
+`voz_local`). Ojo: con la voz neuronal, el texto que Casper dice viaja a
+Microsoft para sintetizarse (se enciende NUBE). Sin red, habla con la voz
+de Windows. La escucha sigue mientras hablas y cierra tras 1,8 s de
+silencio (tope de 60 s).
 
 ## Fase 7 — Memoria
 

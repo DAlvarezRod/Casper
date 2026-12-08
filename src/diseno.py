@@ -44,7 +44,8 @@ MEDIA = 0.25
 LENTA = 0.35
 CAMBIO_FORMA = 0.6
 ARRANQUE = 1.8          # las placas ensamblan el rostro y se encienden los ojos
-FPS = 30                # suficiente para que respire; la CPU lo agradece
+FPS = 30                # cuando hace algo (escuchar, pensar, hablar...)
+FPS_REPOSO = 20         # en reposo solo respira: menos cuadros, menos CPU
 FPS_REDUCIDO = 8        # con «reducir animaciones»
 
 # --- Medidas (px a 96 ppp; la cara es DPI-aware) ---

@@ -15,6 +15,8 @@ import math
 import os
 import re
 
+import diseno
+
 FORMAS = ("core", "industrial", "encubierto", "sintetico")
 CARPETA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
 
@@ -125,7 +127,7 @@ def evento_de_herramienta(nombre):
 
 # Ojos por estado: (color, base, amplitud, periodo en s). Blanco frío es la
 # actividad; el rojo solo para alerta y error. Sin boca: los ojos lo dicen todo.
-_BLANCO, _ROJO, _ACERO = "#EEEEEE", "#E32636", "#454545"
+_BLANCO, _ROJO, _ACERO = diseno.BLANCO, diseno.ROJO_VIVO, diseno.ACERO
 OJOS = {
     "reposo":       (_BLANCO, 0.25, 0.10, 4.0),
     "escuchando":   (_BLANCO, 0.75, 0.12, 1.2),
@@ -228,7 +230,7 @@ def _franjas(img, fondo, semilla, n, dx_max, alto_max):
 
 
 class Avatar:
-    def __init__(self, alto=190, fondo="#050505", carpeta=CARPETA):
+    def __init__(self, alto=190, fondo=diseno.NEGRO, carpeta=CARPETA):
         from PIL import Image, ImageChops, ImageFilter
         self.fondo = fondo
         self.capas = {}

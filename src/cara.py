@@ -1,14 +1,19 @@
-# Cara de Casper (Fase 9): una app de bandeja para Windows.
-# Es una capa ENCIMA de Casper, no un segundo Casper: cada mensaje pasa
-# por el mismo dispatcher de la CLI (main.process_message), la memoria
-# es memoria.py y la voz es voz.py. Aquí solo vive lo visual.
+# Cara de Casper — CASPER // OBSIDIAN («Intelligence has a face»).
 #
-# Arriba: lógica pura (saludo, estados del orbe, briefing, proveedor,
-# búsqueda de memoria), testeable sin abrir ventanas (tests/test_cara.py).
-# Abajo: la ventana tkinter y el icono de pystray.
+# Es una capa ENCIMA de Casper, no un segundo Casper: cada mensaje pasa por
+# el mismo dispatcher de la CLI (main.process_message), la memoria es
+# memoria.py y la voz es voz.py. Aquí solo vive lo visual.
+#
+# Arriba: lógica pura (saludo, parpadeo, burbujas, búsqueda de memoria,
+# memoria relevante), testeable sin abrir ventanas (tests/test_cara.py).
+# Abajo: la ventana tkinter, el modo compacto y el icono de pystray.
+# Colores, fuentes y tiempos salen de diseno.py; el rostro, de avatar.py.
+#
+# Lo que tkinter no puede hacer de verdad (3D, reflejos dinámicos, alfa por
+# widget, blur de fondo) se aproxima con capas de imagen (avatar.py) y se
+# dice: el rostro es una lámina 2D animada, no un modelo 3D.
 #
 # Ejecutar desde la raíz del repo: .venv\Scripts\python.exe -m src.cara
-import json
 import math
 import os
 import queue
@@ -18,8 +23,8 @@ import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+from collections import deque
 from datetime import datetime
-from tkinter import ttk
 
 # Los módulos de Casper se importan entre sí por nombre corto
 # ("from voz import ..."), así que src/ tiene que estar en el path.
@@ -27,17 +32,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import agente  # noqa: E402
 import avatar  # noqa: E402
+import cerebro  # noqa: E402
+import diseno as d  # noqa: E402
 import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
-
-BLANCO = "#FFFFFF"
-CEREZA = "#FF2E4D"
-TEAL = "#0B6E6E"
-SOL = "#FFC53D"
-FONDO = "#14161A"
-FONDO_2 = "#1E2127"
-GRIS = "#9AA0A6"
-BURBUJA_CASPER = "#2A2E35"  # gris oscuro neutro: se distingue del fondo del chat
+import ojos  # noqa: E402
+import preferencias  # noqa: E402
+import voz  # noqa: E402
 
 
 # --- Lógica pura ---
@@ -61,15 +62,6 @@ def texto_aviso(texto):
     return f"⏰ Recordatorio: {texto}"
 
 
-# Cada estado del orbe: periodo de la respiración (s), amplitud (fracción
-# del radio) y qué adorno lleva (anillo girando u ondas).
-ESTADOS_ORBE = {
-    "reposo":     {"periodo": 3.0, "amplitud": 0.04, "adorno": None},
-    "escuchando": {"periodo": 0.8, "amplitud": 0.08, "adorno": None},
-    "pensando":   {"periodo": 3.0, "amplitud": 0.03, "adorno": "anillo"},
-    "hablando":   {"periodo": 2.0, "amplitud": 0.05, "adorno": "ondas"},
-}
-TRANSICION_ORBE = 0.3  # segundos para pasar de un estado a otro
 PARPADEO_CADA = 4.0   # segundos entre parpadeos
 PARPADEO_DURA = 0.2   # segundos que dura un parpadeo (cerrar + abrir)
 
@@ -78,17 +70,6 @@ def suavizar(x):
     # Easing cúbico de entrada y salida: acelera y frena. x fuera de [0, 1] se recorta.
     x = min(1.0, max(0.0, x))
     return 4 * x ** 3 if x < 0.5 else 1 - (-2 * x + 2) ** 3 / 2
-
-
-def radio_orbe(estado, t, base=60):
-    # El seno ya acelera y frena solo: respira sin pasos lineales.
-    p = ESTADOS_ORBE[estado]
-    return base * (1 + p["amplitud"] * math.sin(2 * math.pi * t / p["periodo"]))
-
-
-def radio_transicion(desde, hacia, t, f, base=60):
-    # Mezcla la respiración de dos estados; f (ya suavizado) va de 0 a 1.
-    return radio_orbe(desde, t, base) * (1 - f) + radio_orbe(hacia, t, base) * f
 
 
 def apertura_ojos(t):
@@ -101,24 +82,14 @@ def ojos_abiertos(t):
     return apertura_ojos(t) > 0.5
 
 
-def puntos_redondeados(x1, y1, x2, y2, r, pasos=8):
-    # Rectángulo redondeado para Canvas.create_polygon (tkinter no lo trae):
-    # cada esquina es un cuarto de círculo de radio r muestreado en pasos
-    # tramos, en sentido horario desde arriba a la derecha. r se recorta a
-    # media altura/anchura, así un radio enorme da una píldora.
-    r = max(0, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
-    pts = []
-    for cx, cy, desde in ((x2 - r, y1 + r, -90), (x2 - r, y2 - r, 0),
-                          (x1 + r, y2 - r, 90), (x1 + r, y1 + r, 180)):
-        for k in range(pasos + 1):
-            a = math.radians(desde + 90 * k / pasos)
-            pts += [cx + r * math.cos(a), cy + r * math.sin(a)]
-    return pts
+def flotacion(t, amplitud=3.0, periodo=5.0):
+    # Px que sube y baja el rostro: flota, no rebota.
+    return amplitud * math.sin(2 * math.pi * t / periodo)
 
 
-BURBUJA_PAD = (12, 8)  # relleno horizontal y vertical dentro de la burbuja
-BURBUJA_MARGEN = 12    # distancia al borde del chat
-BURBUJA_MAX = 0.75     # fracción del ancho del chat que puede ocupar una burbuja
+BURBUJA_PAD = (14, 10)  # relleno horizontal y vertical dentro del mensaje
+BURBUJA_MARGEN = 16     # distancia al borde del chat
+BURBUJA_MAX = 0.72      # fracción del ancho del chat que puede ocupar un mensaje
 
 
 def ancho_max_texto(ancho_chat):
@@ -126,90 +97,21 @@ def ancho_max_texto(ancho_chat):
 
 
 def caja_burbuja(quien, ancho_chat, ancho_texto, alto_texto, y):
-    # (x1, y1, x2, y2): las de David a la derecha, las de Casper a la izquierda.
+    # (x1, y1, x2, y2): los de David a la derecha, los de Casper a la izquierda.
     w = ancho_texto + 2 * BURBUJA_PAD[0]
     h = alto_texto + 2 * BURBUJA_PAD[1]
     x1 = ancho_chat - BURBUJA_MARGEN - w if quien == "tu" else BURBUJA_MARGEN
     return (x1, y, x1 + w, y + h)
 
 
-def pildora_pestana(i, n, ancho, alto, margen=3):
-    # Fondo píldora de la pestaña i de n en una barra de ancho x alto.
-    seg = ancho / n
-    return (i * seg + margen, margen, (i + 1) * seg - margen, alto - margen)
-
-
 def armar_hoy(resumen, tareas, recordatorios, notas):
-    # Secciones de la pestaña Hoy: [(título, texto)].
+    # Secciones de la vista Tareas: [(título, texto)].
     return [
         ("Resumen", resumen),
         ("Tareas", tareas),
         ("Recordatorios", recordatorios),
         ("Notas", notas),
     ]
-
-
-PROVEEDORES = ("ollama", "gemini", "nemotron")
-# La elección de cerebro sobrevive a reiniciar la cara. Junto a notas.json,
-# fuera de git (.gitignore). Solo guarda el nombre: nunca claves.
-RUTA_PREFERENCIAS = "preferencias.json"
-
-
-def proveedor_actual(env=os.environ):
-    # Mismo valor por defecto que cerebro.responder.
-    return env.get("CASPER_LLM", "ollama").lower()
-
-
-def alternar_proveedor(env=os.environ):
-    # cerebro y agente leen CASPER_LLM en cada llamada: cambiarla aquí cambia
-    # el cerebro en caliente. Las claves nunca pasan por aquí: siguen en .env.
-    actual = proveedor_actual(env)
-    i = PROVEEDORES.index(actual) if actual in PROVEEDORES else -1
-    nuevo = PROVEEDORES[(i + 1) % len(PROVEEDORES)]
-    env["CASPER_LLM"] = nuevo
-    return nuevo
-
-
-def guardar_proveedor(proveedor, ruta=None):
-    with open(ruta or RUTA_PREFERENCIAS, "w", encoding="utf-8") as f:
-        json.dump({"cerebro": proveedor}, f)
-
-
-def cargar_proveedor(env=os.environ, ruta=None):
-    # La última elección gana al .env; un archivo roto o ajeno se ignora.
-    try:
-        with open(ruta or RUTA_PREFERENCIAS, encoding="utf-8") as f:
-            elegido = json.load(f).get("cerebro")
-    except (OSError, ValueError, AttributeError):
-        return proveedor_actual(env)
-    if elegido in PROVEEDORES:
-        env["CASPER_LLM"] = elegido
-    return proveedor_actual(env)
-
-
-def etiqueta_proveedor(proveedor):
-    if proveedor == "gemini":
-        return "Gemini 3.5 Flash-Lite · nube"
-    if proveedor == "nemotron":
-        return "Nemotron · NVIDIA registra entradas"
-    return "Ollama · local, sin clave"
-
-
-def activar_dpi():
-    # Pendiente de la Fase 9: sin esto, a escala >100 % Windows estira la
-    # ventana como un mapa de bits (borrosa y más grande). Con el proceso
-    # DPI-aware se pinta a píxel real, y tk scaling se fija en 96 ppp
-    # (Cara.__init__) para que las fuentes midan lo mismo que al 100 %.
-    import ctypes
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-        return True
-    except Exception:  # fuera de Windows, o Windows anterior a 8.1
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-            return True
-        except Exception:
-            return False
 
 
 def filtrar_hechos(hechos, consulta):
@@ -221,6 +123,42 @@ def filtrar_hechos(hechos, consulta):
             if q in casper.normalize_text(texto)]
 
 
+_VACIAS = {"que", "de", "la", "el", "los", "las", "un", "una", "y", "en", "mi", "me", "por",
+           "para", "con", "del", "al", "es", "lo", "se", "como", "cual", "tu", "te"}
+
+
+def memoria_relevante(hechos, mensaje, maximo=5):
+    # Hechos de la memoria que comparten alguna palabra con el mensaje (sin
+    # acentos ni palabras vacías). Solo lo que hay: nada inventado.
+    palabras = {p for p in casper.normalize_text(mensaje).split() if len(p) > 2 and p not in _VACIAS}
+    if not palabras:
+        return []
+    return [texto for _, texto in hechos
+            if palabras & set(casper.normalize_text(texto).split())][:maximo]
+
+
+# Secciones de la barra lateral. Las que aún no existen en Casper se
+# muestran apagadas y marcadas: nada de pantallas falsas.
+SECCIONES = [
+    ("inicio", "◉", "Inicio", True),
+    ("conversaciones", "≡", "Conversaciones", True),
+    ("memoria", "◇", "Memoria", True),
+    ("tareas", "☐", "Tareas", True),
+    ("proyectos", "▦", "Proyectos", False),
+    ("automatizaciones", "↻", "Automatizaciones", False),
+    ("sistema", "▣", "Sistema", True),
+    ("configuracion", "⚙", "Configuración", True),
+]
+
+VOCES = [  # (etiqueta, voz de edge-tts o None = solo la de Windows)
+    ("Álvaro · España (grave)", "es-ES-AlvaroNeural"),
+    ("Jorge · México", "es-MX-JorgeNeural"),
+    ("Gonzalo · Colombia", "es-CO-GonzaloNeural"),
+    ("Tomás · Argentina", "es-AR-TomasNeural"),
+    ("Solo voz de Windows (local)", None),
+]
+
+
 def _mezclar(c1, c2, f):
     # Interpola dos colores "#RRGGBB"; f=0 da c1, f=1 da c2.
     a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
@@ -229,18 +167,30 @@ def _mezclar(c1, c2, f):
 
 
 def crear_icono(tam=64):
-    # El orbe del tray: degradado sol -> cereza con dos ojos.
-    from PIL import Image, ImageDraw
-    img = Image.new("RGBA", (tam, tam), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    pasos = tam // 2
-    for i in range(pasos):
-        m = i * (tam / 2) / pasos * 0.6
-        d.ellipse([m, m, tam - 1 - m, tam - 1 - m], fill=_mezclar(CEREZA, SOL, i / pasos))
-    ojo = tam * 0.09
-    for cx in (tam * 0.38, tam * 0.62):
-        d.ellipse([cx - ojo, tam * 0.42 - ojo * 1.4, cx + ojo, tam * 0.42 + ojo * 1.4], fill=FONDO)
+    # El rostro CORE, sobre fondo transparente, para la bandeja.
+    from PIL import Image
+    cara_ = Image.open(os.path.join(avatar.CARPETA, "casper-core.png")).convert("RGB")
+    cara_ = cara_.resize((tam, tam), Image.LANCZOS)
+    img = cara_.convert("RGBA")
+    img.putalpha(cara_.convert("L").point(lambda v: 255 if v > 18 else 0))
     return img
+
+
+def activar_dpi():
+    # Pendiente de la Fase 9: sin esto, a escala >100 % Windows estira la
+    # ventana como un mapa de bits (borrosa y más grande). Con el proceso
+    # DPI-aware se pinta a píxel real, y tk scaling se fija en 96 ppp
+    # (Cara.__init__) para que todo mida lo mismo que al 100 %.
+    import ctypes
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        return True
+    except Exception:  # fuera de Windows, o Windows anterior a 8.1
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+            return True
+        except Exception:
+            return False
 
 
 # --- GUI ---
@@ -254,7 +204,7 @@ def animar(widget, dur, paso, fin=None):
     def cuadro():
         if not vivo[0]:
             return
-        x = min(1.0, (time.perf_counter() - t0) / dur)
+        x = min(1.0, (time.perf_counter() - t0) / dur) if dur > 0 else 1.0
         paso(suavizar(x))
         if x < 1:
             widget.after(15, cuadro)
@@ -274,219 +224,97 @@ def animar(widget, dur, paso, fin=None):
     return cortar
 
 
-def _es_hex(c):
-    return isinstance(c, str) and len(c) == 7 and c.startswith("#")
-
-
-def fundir(raiz, dur=0.18):
-    # Fundido de entrada: todos los colores de raiz (y sus hijos, items de
-    # Canvas y etiquetas de Text) parten del fondo y llegan a su color real.
-    # tkinter no tiene transparencia por widget: esto la imita.
-    cambios = []
-
-    def capturar(w):
-        for op in ("bg", "fg"):
-            try:
-                c = w.cget(op)
-            except tk.TclError:  # widgets ttk no tienen bg/fg
-                continue
-            if _es_hex(c) and c.lower() != FONDO.lower():
-                cambios.append((lambda v, w=w, op=op: w.config({op: v}), c))
-        if isinstance(w, tk.Canvas):
-            for item in w.find_all():
-                for op in ("fill", "outline"):
-                    try:
-                        c = w.itemcget(item, op)
-                    except tk.TclError:  # p. ej. items "window"
-                        continue
-                    if _es_hex(c):
-                        cambios.append((lambda v, w=w, i=item, op=op: w.itemconfigure(i, {op: v}), c))
-        if isinstance(w, tk.Text):
-            for tag in w.tag_names():
-                c = w.tag_cget(tag, "foreground")
-                if _es_hex(c):
-                    cambios.append((lambda v, w=w, t=tag: w.tag_config(t, foreground=v), c))
-        for hijo in w.winfo_children():
-            capturar(hijo)
-
-    capturar(raiz)
-
-    def paso(e):
-        for poner, color in cambios:
-            try:
-                poner(_mezclar(FONDO, color, e))
-            except tk.TclError:  # el widget se destruyó a mitad del fundido
-                pass
-
-    return animar(raiz, dur, paso)
-
-
-class Pildora(tk.Canvas):
-    # Botón plano en forma de píldora (tk.Button no redondea esquinas).
-    def __init__(self, padre, texto, comando, color, texto_color=BLANCO, fondo=FONDO,
-                 fuente=("Segoe UI", 10, "bold"), padx=16, pady=7):
-        f = tkfont.Font(root=padre, font=fuente)
-        w, h = f.measure(texto) + 2 * padx, f.metrics("linespace") + 2 * pady
-        super().__init__(padre, width=w, height=h, bg=fondo, highlightthickness=0, cursor="hand2")
-        self.color, self.hover = color, _mezclar(color, BLANCO, 0.18)
-        self.forma = self.create_polygon(puntos_redondeados(0, 0, w - 1, h - 1, h / 2),
-                                         fill=color, outline="")
-        self.create_text(w / 2, h / 2, text=texto, fill=texto_color, font=fuente)
-        self.bind("<Enter>", lambda e: self.itemconfigure(self.forma, fill=self.hover))
-        self.bind("<Leave>", lambda e: self.itemconfigure(self.forma, fill=self.color))
+class Boton(tk.Label):
+    # Botón brutalista: rectángulo recto con borde de 1 px, sin redondeos.
+    # El borde y el texto se encienden al pasar por encima.
+    def __init__(self, padre, texto, comando, fuente, fondo=d.CARBON, color=d.PLATA,
+                 activo=d.BLANCO, borde=d.METAL, padx=12, pady=5):
+        super().__init__(padre, text=texto, bg=fondo, fg=color, font=fuente, padx=padx, pady=pady,
+                         cursor="hand2", highlightthickness=1, highlightbackground=borde,
+                         highlightcolor=borde)
+        self.color, self.activo = color, activo
+        self.bind("<Enter>", lambda e: self.config(fg=self.activo, highlightbackground=d.ACERO))
+        self.bind("<Leave>", lambda e: self.config(fg=self.color, highlightbackground=borde))
         self.bind("<Button-1>", lambda e: comando())
-
-
-class Caja(tk.Canvas):
-    # Contenedor con esquinas redondeadas: los widgets van en self.dentro.
-    # llenar=False: la caja mide lo que su contenido. llenar=True: el contenido
-    # ocupa lo que la caja reciba del pack (p. ej. expand=True).
-    def __init__(self, padre, color=FONDO_2, radio=14, pad=8, fondo=FONDO, llenar=False):
-        super().__init__(padre, bg=fondo, highlightthickness=0, width=1, height=1)
-        self.pad, self.radio = pad, radio
-        self.forma = self.create_polygon(puntos_redondeados(0, 0, 1, 1, 0),
-                                         fill=color, outline="")
-        self.dentro = tk.Frame(self, bg=color)
-        # place y no create_window: un item "window" fuera de la zona visible
-        # (la caja nace con 1 px) nunca se mapea y la caja no crecería.
-        if llenar:
-            self.dentro.place(x=pad, y=pad, relwidth=1, width=-2 * pad, relheight=1, height=-2 * pad)
-        else:
-            self.dentro.place(x=pad, y=pad, relwidth=1, width=-2 * pad)
-            self.dentro.bind("<Configure>", lambda e: self.config(height=e.height + 2 * pad))
-        self.bind("<Configure>", lambda e: self.coords(
-            self.forma, *puntos_redondeados(0, 0, e.width - 1, e.height - 1, self.radio)))
-
-
-class Pestanas(tk.Canvas):
-    # Barra propia de pestañas: un fondo píldora teal se desliza bajo la activa
-    # y el contenido nuevo entra con un fundido corto. select(i) como ttk.Notebook.
-    def __init__(self, padre, nombres, marcos, alto=36):
-        super().__init__(padre, height=alto, bg=FONDO, highlightthickness=0, cursor="hand2")
-        self.marcos, self.actual, self.alto, self.x = marcos, 0, alto, 0.0
-        self._cortar_slide = self._cortar_fundido = lambda terminar=False: None
-        self.pildora = self.create_polygon(puntos_redondeados(0, 0, 1, 1, 0),
-                                           fill=TEAL, outline="")
-        self.textos = [self.create_text(0, alto / 2, text=n, fill=GRIS,
-                                        font=("Segoe UI", 10, "bold")) for n in nombres]
-        marcos[0].pack(fill="both", expand=True)
-        self.bind("<Configure>", lambda e: self._dibujar(self._x_de(self.actual)))
-        self.bind("<Button-1>", lambda e: self.select(
-            int(e.x * len(marcos) / max(1, self.winfo_width()))))
-
-    def _x_de(self, i):
-        return pildora_pestana(i, len(self.marcos), self.winfo_width(), self.alto)[0]
-
-    def _dibujar(self, x):
-        n, ancho = len(self.marcos), self.winfo_width()
-        x1, y1, x2, y2 = pildora_pestana(0, n, ancho, self.alto)
-        self.x = x
-        self.coords(self.pildora, *puntos_redondeados(x, y1, x + x2 - x1, y2, self.alto))
-        seg = ancho / n
-        for k, t in enumerate(self.textos):
-            self.coords(t, (k + 0.5) * seg, self.alto / 2)
-            # El texto se ilumina según lo cerca que pase la píldora.
-            cerca = max(0.0, 1 - abs(x - self._x_de(k)) / seg)
-            self.itemconfigure(t, fill=_mezclar(GRIS, BLANCO, cerca))
-
-    def select(self, i):
-        if i == self.actual or not 0 <= i < len(self.marcos):
-            return
-        self._cortar_slide()
-        self._cortar_fundido(terminar=True)  # deja el fundido anterior con sus colores reales
-        self.marcos[self.actual].pack_forget()
-        self.actual = i
-        self.marcos[i].pack(fill="both", expand=True)
-        self._cortar_fundido = fundir(self.marcos[i])
-        desde, hasta = self.x, self._x_de(i)
-        self._cortar_slide = animar(self, 0.22, lambda e: self._dibujar(desde + (hasta - desde) * e))
 
 
 class Cara:
     def __init__(self):
-        self.tk = tk
+        self.prefs = preferencias.cargar()
         self.cola = queue.Queue()  # trabajo para el hilo de tkinter
-        self.estado = "reposo"
         self.ocupado = False
-        self.t0 = datetime.now().timestamp()
-        self.mensajes = []  # [(quien, texto)] del chat, para redibujar burbujas
-        # Forma del avatar (avatar.py) y lo que lleva el turno para elegirla.
+        self.t0 = time.perf_counter()
+        self.mensajes = []  # [(quien, texto)] del chat, para redibujar
+        self.registro = deque(maxlen=200)  # acciones reales de la sesión (panel derecho)
+        self.ultimo_mensaje = ""
+        # Estado del avatar (avatar.siguiente_estado) y forma.
+        self.estado, self._estado_desde = "reposo", time.perf_counter()
         self.forma = self._forma_previa = "core"
+        self._forma_auto = "core"
         self._cambio_forma = time.perf_counter()
         self._turno = {"herramientas": [], "modelos": [], "desde": None}
         self._mirada = {"desde": None, "ultima": None}
-        cargar_proveedor()
+        self._pulso = (0.0, 0.0)          # (instante, duración) de la palabra que suena
+        self._niveles = deque([0.0] * 40, maxlen=40)  # micrófono, para las ondas
+        self._actividad = time.perf_counter()  # para dormirse tras 5 min
+        self._arranque = time.perf_counter()
+        self._vista = None
+        self.conversando = False   # ¿ya empezó el chat? (el avatar sube y se reduce)
+        self.modo_voz = False
+        self.compacto = None       # la ventana flotante, si está abierta
+        self._privado = None       # CASPER_LLM previo mientras «solo local» está activo
+        self._fotos = {}           # PhotoImage vivos por lienzo
+        self._avatares = {}        # avatar.Avatar por alto
 
+        d.cargar_fuentes()  # antes de crear Tk: así las familias ya existen
         activar_dpi()
         self.root = root = tk.Tk()
-        root.tk.call("tk", "scaling", 96 / 72)  # fuentes como al 100 % (ver activar_dpi)
-        root.title("Casper")
-        root.geometry("440x720")
-        root.configure(bg=FONDO)
+        root.tk.call("tk", "scaling", 96 / 72)  # todo mide como al 100 % (ver activar_dpi)
+        familias = set(tkfont.families(root))
+        self.F = lambda rol, tam, peso="normal": d.fuente(rol, tam, peso, familias)
+        root.title("CASPER // OBSIDIAN")
+        root.geometry("1120x740")
+        root.minsize(820, 560)
+        root.configure(bg=d.NEGRO)
         # Cerrar la ventana solo la esconde: Casper sigue en el tray.
         root.protocol("WM_DELETE_WINDOW", root.withdraw)
+        root.attributes("-topmost", self.prefs["siempre_encima"])
+        root.bind("<Escape>", lambda e: self._salir_modo_voz())
 
-        estilo = ttk.Style(root)
-        estilo.theme_use("clam")
-        estilo.configure("Vertical.TScrollbar", background=FONDO_2, troughcolor=FONDO,
-                         bordercolor=FONDO, lightcolor=FONDO_2, darkcolor=FONDO_2,
-                         arrowcolor=GRIS, gripcount=0, arrowsize=10)
+        self._crear_barra_superior()
+        cuerpo = tk.Frame(root, bg=d.NEGRO)
+        cuerpo.pack(fill="both", expand=True)
+        self._crear_lateral(cuerpo)
+        self.panel_derecho = tk.Frame(cuerpo, bg=d.CARBON, width=d.PANEL_DERECHO)
+        self.panel_derecho.pack_propagate(False)
+        self._crear_panel_derecho()
+        self.centro = tk.Frame(cuerpo, bg=d.NEGRO)
+        self.centro.pack(side="left", fill="both", expand=True)
+        self.vistas = {}
+        self._crear_inicio()
+        self._crear_conversaciones()
+        self._crear_memoria()
+        self._crear_tareas()
+        self._crear_sistema()
+        self._crear_configuracion()
+        self.mostrar_vista("inicio")
 
-        try:
-            self.avatar = avatar.Avatar(alto=190, fondo=FONDO)
-        except Exception:  # sin assets/: el orbe de siempre
-            self.avatar = None
-        self._foto = None  # el PhotoImage vivo (tkinter lo suelta si nadie lo guarda)
-        self.canvas = tk.Canvas(root, width=440, height=210, bg=FONDO, highlightthickness=0)
-        self.canvas.pack(pady=(8, 0))
-        self.lbl_saludo = tk.Label(root, bg=FONDO, fg=BLANCO, font=("Segoe UI", 16, "bold"))
-        self.lbl_saludo.pack()
-        Pildora(root, "🎤  Hablar", self.voz, CEREZA).pack(pady=(10, 16))
-
-        # El pie se empaqueta antes que las pestañas para que no lo tapen.
-        pie = Caja(root, radio=16, pad=4)
-        pie.pack(fill="x", side="bottom", padx=16, pady=(0, 14))
-        self.lbl_cerebro = tk.Label(pie.dentro, bg=FONDO_2, fg=GRIS, font=("Segoe UI", 9),
-                                    text=etiqueta_proveedor(proveedor_actual()))
-        self.lbl_cerebro.pack(side="left", padx=10)
-        Pildora(pie.dentro, "Cambiar cerebro", self.toggle_cerebro, TEAL, fondo=FONDO_2,
-                fuente=("Segoe UI", 9), padx=12, pady=4).pack(side="right")
-
-        # Primero se construye el contenido (sin empaquetar), luego la barra
-        # de pestañas encima y por último el contenedor debajo de ella.
-        cont = tk.Frame(root, bg=FONDO)
-        marcos = [tk.Frame(cont, bg=FONDO) for _ in range(3)]
-        self._crear_hoy(marcos[0])
-        self._crear_chat(marcos[1])
-        self._crear_memoria(marcos[2])
-        self.tabs = Pestanas(root, ["Hoy", "Chat", "Memoria"], marcos)
-        self.tabs.pack(fill="x", padx=16, pady=(0, 10))
-        cont.pack(fill="both", expand=True, padx=16, pady=(0, 12))
-
-        self.cargar_hoy()
-        self.cargar_memoria()
+        # Avatares precargados: cambiar de tamaño no da tirones.
+        for alto in sorted(set(d.ALTO_AVATAR.values())):
+            self._avatar(alto)
         # Los recordatorios suenan en el hilo del temporizador: el aviso
         # entra por la cola para tocar tkinter desde su propio hilo.
         casper._AVISO_RECORDATORIO = self._encolar_aviso
         # Cada paso del bucle agente llega desde el hilo del turno: por la cola.
         agente.al_paso = lambda h, m: self.cola.put(lambda: self._paso(h, m))
         self._tick()
-
-    # El orbe no salta de estado: recuerda de dónde viene y cuándo cambió.
-    @property
-    def estado(self):
-        return self._estado
-
-    @estado.setter
-    def estado(self, nuevo):
-        self._estado_previo = getattr(self, "_estado", nuevo)
-        self._estado = nuevo
-        self._cambio = time.perf_counter()
+        self._tick_lento()
 
     # -- hilos: tkinter solo se toca desde su propio hilo --
     def en_fondo(self, trabajo, al_terminar):
         # trabajo() corre en otro hilo (red, LLM, micrófono); al_terminar
-        # recibe su resultado en el hilo de tkinter, vía la cola.
+        # recibe su resultado en el hilo de tkinter, vía la cola. Nunca se
+        # bloquea el hilo de la ventana durante una inferencia.
         def correr():
             try:
                 r = trabajo()
@@ -495,15 +323,18 @@ class Cara:
             self.cola.put(lambda: al_terminar(r))
         threading.Thread(target=correr, daemon=True).start()
 
-    def _tick(self):
-        while not self.cola.empty():
-            self.cola.get_nowait()()
-        self.lbl_saludo.config(text=saludo(datetime.now().hour, nombre_corto()))
-        if self.ocupado and self._turno["desde"] is not None:
-            # Un turno que se alarga sin herramientas también cambia de forma.
-            self._poner_forma(self._forma_del_turno())
-        self._dibujar_orbe(datetime.now().timestamp() - self.t0)
-        self.root.after(16, self._tick)
+    def _anotar(self, texto):
+        self.registro.append(f"{datetime.now():%H:%M:%S}  {texto}")
+        self._pintar_panel()
+
+    # -- estados del avatar --
+    def _evento(self, evento):
+        nuevo = avatar.siguiente_estado(self.estado, evento)
+        if nuevo != self.estado:
+            self.estado, self._estado_desde = nuevo, time.perf_counter()
+            self._pintar_panel()
+        if evento not in ("inactivo", "expira", "sin_red", "red"):
+            self._actividad = time.perf_counter()
 
     # -- formas de Casper --
     def _forma_del_turno(self):
@@ -511,209 +342,435 @@ class Cara:
         return avatar.forma_para(t["herramientas"], t["modelos"], time.perf_counter() - t["desde"])
 
     def _paso(self, herramientas, modelos):
+        nuevas = herramientas[len(self._turno["herramientas"]):]
         self._turno.update(herramientas=herramientas, modelos=modelos)
+        for h in nuevas:
+            self._evento(avatar.evento_de_herramienta(h))
+            self._anotar(f"herramienta  {h}")
+        if modelos:
+            self._modelo_activo(modelos[-1])
         if self._turno["desde"] is not None:
-            self._poner_forma(self._forma_del_turno())
+            self._forma_auto = self._forma_del_turno()
 
     def _poner_forma(self, forma):
         if forma != self.forma:
             self._forma_previa, self.forma = self.forma, forma
             self._cambio_forma = time.perf_counter()
+            self._anotar(f"forma  {avatar.NOMBRES[forma]}")
+            self._aplicar_forma_a_la_interfaz()
 
     def _volver_a_core(self):
         if not self.ocupado:
-            self._poner_forma("core")
+            self._forma_auto = "core"
 
-    # -- orbe --
-    def _dibujar_orbe(self, t):
-        c, cx, cy = self.canvas, 220, 105
-        c.delete("all")
-        f = suavizar((time.perf_counter() - self._cambio) / TRANSICION_ORBE)
-        # Con avatar, el orbe ya no se pinta: sus adornos (ondas al hablar,
-        # anillo al pensar) quedan detrás de la cabeza.
-        r = radio_transicion(self._estado_previo, self.estado, t, f,
-                             base=86 if self.avatar else 60)
-        # Adornos del estado que se va y del que llega, cada uno con su peso.
-        pesos = {}
-        for estado, peso in ((self._estado_previo, 1 - f), (self.estado, f)):
-            adorno = ESTADOS_ORBE[estado]["adorno"]
-            pesos[adorno] = pesos.get(adorno, 0) + peso
-        if pesos.get("ondas", 0) > 0.01:
-            k = pesos["ondas"]
-            for i in range(3):
-                fase = (t / 1.5 + i / 3) % 1
-                rr = r + fase * 35
-                c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, width=2,
-                              outline=_mezclar(FONDO, _mezclar(SOL, FONDO, fase), k))
-        if pesos.get("anillo", 0) > 0.01:
-            k, ra = pesos["anillo"], r + 14
-            c.create_arc(cx - ra, cy - ra, cx + ra, cy + ra, start=(t * 240) % 360,
-                         extent=100, style="arc", outline=_mezclar(FONDO, TEAL, k), width=4)
-            c.create_arc(cx - ra, cy - ra, cx + ra, cy + ra, start=(t * 240 + 180) % 360,
-                         extent=60, style="arc", outline=_mezclar(FONDO, BLANCO, k), width=2)
-        if self.avatar is not None:
-            self._dibujar_avatar(t, cx, cy)
-            return
-        pasos = 18
-        for i in range(pasos):
-            ri = r * (1 - i / pasos * 0.85)
-            dy = -r * 0.25 * i / pasos  # el brillo amarillo sube un poco
-            c.create_oval(cx - ri, cy + dy - ri, cx + ri, cy + dy + ri,
-                          fill=_mezclar(CEREZA, SOL, i / pasos), outline="")
-        ojo_w, ojo_h = r * 0.11, max(1, r * 0.17 * apertura_ojos(t))
-        for ox in (-r * 0.28, r * 0.28):
-            c.create_oval(cx + ox - ojo_w, cy - r * 0.1 - ojo_h,
-                          cx + ox + ojo_w, cy - r * 0.1 + ojo_h, fill=FONDO, outline="")
-
-    def _dibujar_avatar(self, t, cx, cy):
-        from PIL import ImageTk
-        f = (time.perf_counter() - self._cambio_forma) / avatar.TRANSICION
-        desde = self._mirada["desde"]
-        if desde is not None:
-            # Mirada fija: ojos encendidos y quietos, y la cabeza se ladea.
-            img = self.avatar.cuadro(self._forma_previa, self.forma, suavizar(f), self.estado, t,
-                                     brillo=1.0, angulo=avatar.inclinacion(time.perf_counter() - desde))
+    # -- bucles --
+    def _tick(self):
+        while not self.cola.empty():
+            self.cola.get_nowait()()
+        ahora = time.perf_counter()
+        if self.ocupado and self._turno["desde"] is not None:
+            # Un turno que se alarga sin herramientas también cambia de forma.
+            self._forma_auto = self._forma_del_turno()
+        self._poner_forma(avatar.forma_visible(self._forma_auto))
+        if self.estado in avatar.TRANSITORIOS and \
+                ahora - self._estado_desde > avatar.TRANSITORIOS[self.estado]:
+            self._evento("expira")
+        if self.estado == "reposo" and ahora - self._actividad > avatar.INACTIVIDAD:
+            self._evento("inactivo")
+        self._dibujar_avatares(ahora - self.t0)
+        if self.ocupado:
+            self._dibujar_escribiendo(ahora - self.t0)
+        if self.prefs["animaciones_reducidas"] or self.estado in ("dormido", "desconectado"):
+            fps = d.FPS_REDUCIDO
         else:
-            img = self.avatar.cuadro(self._forma_previa, self.forma, suavizar(f), self.estado, t,
-                                     apertura=apertura_ojos(t))
-        self._foto = ImageTk.PhotoImage(img)
-        self.canvas.create_image(cx, cy, image=self._foto)
+            fps = d.FPS_REPOSO if self.estado == "reposo" and not self.ocupado else d.FPS
+        self.root.after(int(1000 / fps), self._tick)
 
+    def _tick_lento(self):
+        # Una vez por segundo: reloj, red, indicadores de privacidad.
+        ahora = datetime.now()
+        self.lbl_saludo.config(text=saludo(ahora.hour, nombre_corto()))
+        self.lbl_reloj.config(text=f"{casper.cmd_fecha().upper()}  ·  {ahora:%H:%M}")
+        en_pausa = casper._agente_en_pausa()
+        if en_pausa and self.estado == "reposo":
+            self._evento("sin_red")
+        elif not en_pausa and self.estado == "desconectado":
+            self._evento("red")
+        self._pintar_barra()
+        self.root.after(1000, self._tick_lento)
+
+    # -- barra superior --
+    def _crear_barra_superior(self):
+        barra = self.barra = tk.Frame(self.root, bg=d.CARBON, height=d.BARRA_SUPERIOR)
+        barra.pack(fill="x", side="top")
+        barra.pack_propagate(False)
+        tk.Label(barra, text=d.titulo_espaciado("Casper"), bg=d.CARBON, fg=d.BLANCO,
+                 font=self.F("titulo", 13, "bold")).pack(side="left", padx=(18, 6))
+        tk.Label(barra, text="// OBSIDIAN", bg=d.CARBON, fg=d.ACERO,
+                 font=self.F("tecnica", 8)).pack(side="left", padx=(0, 18))
+        self.lbl_operativo = tk.Label(barra, bg=d.CARBON, fg=d.PLATA, font=self.F("indicador", 11))
+        self.lbl_operativo.pack(side="left")
+        self.marca_actividad = tk.Frame(barra, bg=d.CARBON, width=6, height=6)
+        self.marca_actividad.pack(side="left", padx=8)
+        # Controles de ventana (de derecha a izquierda).
+        for texto, cmd in (("MINI", self.abrir_compacto), ("FIJAR", self.alternar_encima),
+                           ("CONTEXTO", self.alternar_panel)):
+            Boton(barra, texto, cmd, self.F("indicador", 10), padx=8, pady=1).pack(
+                side="right", padx=(0, 8), pady=9)
+        tk.Frame(barra, bg=d.METAL, width=1).pack(side="right", fill="y", pady=10, padx=8)
+        # Privacidad: se encienden (rojo) SOLO mientras están en uso; clic = detener.
+        self.indicadores = {}
+        for clave, texto in (("nube", "NUBE"), ("pantalla", "PANT"), ("camara", "CAM"),
+                             ("mic", "MIC")):
+            lbl = tk.Label(barra, text=texto, bg=d.CARBON, fg=d.ACERO, cursor="hand2",
+                           font=self.F("indicador", 10), padx=6)
+            lbl.pack(side="right")
+            lbl.bind("<Button-1>", lambda e, c=clave: self.detener(c))
+            self.indicadores[clave] = lbl
+        tk.Frame(barra, bg=d.METAL, width=1).pack(side="right", fill="y", pady=10, padx=8)
+        self.lbl_conexion = tk.Label(barra, bg=d.CARBON, fg=d.PLATA, font=self.F("indicador", 10))
+        self.lbl_conexion.pack(side="right", padx=(0, 6))
+        self.lbl_modelo = tk.Label(barra, bg=d.CARBON, fg=d.PLATA, font=self.F("tecnica", 9))
+        self.lbl_modelo.pack(side="right", padx=6)
+        # Acento rojo de INDUSTRIAL: una línea fina bajo la barra.
+        self.linea_forma = tk.Frame(self.root, bg=d.METAL, height=1)
+        self.linea_forma.pack(fill="x", side="top")
+        self._modelo = None
+        self._modelo_activo(next(iter(agente.ultimo_turno["modelos"][-1:]), None))
+
+    def _modelo_activo(self, modelo):
+        # Indicador, no selector: Casper elige el modelo (agente.elegir_cerebro).
+        self._modelo = modelo
+        if modelo:
+            local = not any(k in modelo.lower() for k in ("gemini", "nemotron"))
+            texto, conexion = agente.nombre_modelo(modelo), "LOCAL" if local else "NUBE"
+        else:
+            texto, conexion = "elige según la tarea", "—"
+        self.lbl_modelo.config(text=f"MODELO  {texto}")
+        self.lbl_conexion.config(text=conexion)
+
+    def _pintar_barra(self):
+        en_pausa = casper._agente_en_pausa()
+        partes = ["SIN RED · RESPONDE EL DESPACHADOR" if en_pausa else "EN LÍNEA",
+                  avatar.NOMBRES[self.forma] + (" (MANUAL)" if avatar.forma_manual["forma"] else ""),
+                  avatar.ETIQUETAS[self.estado]]
+        self.lbl_operativo.config(text="  ·  ".join(partes),
+                                  fg=d.ROJO_VIVO if self.estado in ("alerta", "error") else d.PLATA)
+        en_uso = {"mic": self.estado == "escuchando",
+                  "camara": ojos.en_uso["camara"], "pantalla": ojos.en_uso["pantalla"],
+                  "nube": cerebro.en_nube["n"] > 0 or voz.hablando["motor"] == "neural"}
+        bloqueado = {"mic": False, "camara": ojos.bloqueado["camara"],
+                     "pantalla": ojos.bloqueado["pantalla"], "nube": self._privado is not None}
+        nombres = {"mic": "MIC", "camara": "CAM", "pantalla": "PANT", "nube": "NUBE"}
+        for clave, lbl in self.indicadores.items():
+            if bloqueado[clave]:
+                lbl.config(text=nombres[clave] + " ⊘", fg=d.PLATA)
+            else:
+                lbl.config(text=nombres[clave], fg=d.ROJO_VIVO if en_uso[clave] else d.ACERO)
+        activo = self.ocupado or self.estado == "escuchando"
+        self.marca_actividad.config(bg=(d.ROJO_VIVO if self.forma == "industrial" else d.BLANCO)
+                                    if activo and int(time.perf_counter() * 2) % 2 else d.CARBON)
+
+    def detener(self, clave):
+        # Los indicadores de privacidad se pueden detener desde la barra.
+        if clave == "mic":
+            voz.detener.set()
+            self._anotar("micrófono detenido por David")
+        elif clave in ("camara", "pantalla"):
+            ojos.bloqueado[clave] = not ojos.bloqueado[clave]
+            self._anotar(f"{clave} {'bloqueada' if ojos.bloqueado[clave] else 'desbloqueada'}")
+        elif clave == "nube":
+            # «Solo local»: el cerebro pasa a Ollama y la voz a la de Windows
+            # hasta que David lo vuelva a pulsar. Es un interruptor de
+            # privacidad, no un selector de modelo.
+            if self._privado is None:
+                self._privado = os.environ.get("CASPER_LLM", "")
+                os.environ["CASPER_LLM"] = "ollama"
+                self._anotar("solo local: nada sale a la nube")
+            else:
+                if self._privado:
+                    os.environ["CASPER_LLM"] = self._privado
+                else:
+                    os.environ.pop("CASPER_LLM", None)
+                self._privado = None
+                self._anotar("nube permitida de nuevo")
+        self._pintar_barra()
+
+    # -- barra lateral --
+    def _crear_lateral(self, padre):
+        lat = self.lateral = tk.Frame(padre, bg=d.CARBON, width=d.LATERAL_ABIERTO)
+        lat.pack(side="left", fill="y")
+        lat.pack_propagate(False)
+        self._lateral_abierto = True
+        self.btn_lateral = Boton(lat, "«", self.alternar_lateral, self.F("indicador", 12),
+                                 padx=8, pady=0, borde=d.CARBON)
+        self.btn_lateral.pack(anchor="e", padx=8, pady=(10, 14))
+        self.items_lateral = {}
+        for clave, icono, nombre, existe in SECCIONES:
+            fila = tk.Frame(lat, bg=d.CARBON, cursor="hand2" if existe else "arrow")
+            fila.pack(fill="x", pady=1)
+            marca = tk.Frame(fila, bg=d.CARBON, width=2)
+            marca.pack(side="left", fill="y")
+            ico = tk.Label(fila, text=icono, bg=d.CARBON, fg=d.PLATA if existe else d.METAL,
+                           font=self.F("indicador", 13), width=3)
+            ico.pack(side="left", padx=(10, 0), pady=6)
+            txt = tk.Label(fila, text=nombre if existe else f"{nombre}\naún no existe",
+                           bg=d.CARBON, fg=d.PLATA if existe else d.ACERO, anchor="w",
+                           justify="left", font=self.F("texto", 10 if existe else 8))
+            txt.pack(side="left", fill="x")
+            if existe:
+                for w in (fila, ico, txt):
+                    w.bind("<Button-1>", lambda e, c=clave: self.mostrar_vista(c))
+            self.items_lateral[clave] = (marca, ico, txt, existe)
+
+    def alternar_lateral(self):
+        desde = self.lateral.winfo_width()
+        hasta = d.LATERAL_CERRADO if self._lateral_abierto else d.LATERAL_ABIERTO
+        self._lateral_abierto = not self._lateral_abierto
+        self.btn_lateral.config(text="«" if self._lateral_abierto else "»")
+        for marca, ico, txt, existe in self.items_lateral.values():
+            (txt.pack(side="left", fill="x") if self._lateral_abierto else txt.pack_forget())
+        animar(self.root, 0 if self.prefs["animaciones_reducidas"] else d.MEDIA,
+               lambda e: self.lateral.config(width=round(desde + (hasta - desde) * e)))
+
+    def mostrar_vista(self, clave):
+        if clave == self._vista:
+            return
+        if self._vista:
+            self.vistas[self._vista].pack_forget()
+        self._vista = clave
+        self.vistas[clave].pack(fill="both", expand=True)
+        for c, (marca, ico, txt, existe) in self.items_lateral.items():
+            activa = c == clave
+            marca.config(bg=d.BLANCO if activa else d.CARBON)
+            if existe:
+                txt.config(fg=d.BLANCO if activa else d.PLATA)
+                ico.config(fg=d.BLANCO if activa else d.PLATA)
+        {"memoria": self.cargar_memoria, "tareas": self.cargar_hoy,
+         "conversaciones": self.cargar_conversaciones, "sistema": self.cargar_sistema}.get(
+            clave, lambda: None)()
+
+    # -- vista Inicio: el avatar manda --
+    def _crear_inicio(self):
+        v = self.vistas["inicio"] = tk.Frame(self.centro, bg=d.NEGRO)
+        self.lienzo_avatar = tk.Canvas(v, bg=d.NEGRO, highlightthickness=0,
+                                       height=d.ALTO_AVATAR["inicio"] + 40)
+        self.lienzo_avatar.pack(fill="x", pady=(26, 0))
+        self.lienzo_avatar.bind("<Button-1>", lambda e: self._menu_formas(e))
+        self.lbl_saludo = tk.Label(v, bg=d.NEGRO, fg=d.BLANCO, font=self.F("titulo", 24))
+        self.lbl_saludo.pack()
+        self.lbl_reloj = tk.Label(v, bg=d.NEGRO, fg=d.PLATA, font=self.F("indicador", 12))
+        self.lbl_reloj.pack(pady=(2, 0))
+        self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9))
+        self.lbl_estado.pack(pady=(2, 14))
+        # Aviso de recordatorio: aparece aquí (y en el compacto) cuando suena.
+        self.aviso_lbl = tk.Label(v, bg=d.GRAFITO, fg=d.BLANCO, font=self.F("texto", 10),
+                                  padx=14, pady=8, cursor="hand2", anchor="w")
+        self.aviso_lbl.bind("<Button-1>", lambda e: self.aviso_lbl.pack_forget())
+        self.accesos = tk.Frame(v, bg=d.NEGRO)
+        self.accesos.pack(pady=(0, 10))
+        for etiqueta, mensaje in (("RESUMEN DEL DÍA", "resumen"), ("CLIMA", "clima bogota"),
+                                  ("MIS TAREAS", "ver tareas"), ("QUÉ SABES DE MÍ", "que sabes de mi")):
+            Boton(self.accesos, etiqueta, lambda m=mensaje: self.enviar(m),
+                  self.F("indicador", 10), fondo=d.NEGRO).pack(side="left", padx=4)
+        # Entrada (abajo) y conversación (en medio; aparece al empezar).
+        fila = tk.Frame(v, bg=d.NEGRO)
+        fila.pack(fill="x", side="bottom", padx=28, pady=(8, 20))
+        for texto, cmd in (("ENVIAR", self.enviar), ("PANT", lambda: self.enviar("que hay en mi pantalla")),
+                           ("CAM", lambda: self.enviar("que ves en la camara")), ("MIC", self.voz)):
+            Boton(fila, texto, cmd, self.F("indicador", 10), fondo=d.NEGRO,
+                  color=d.BLANCO if texto in ("ENVIAR", "MIC") else d.PLATA).pack(
+                side="right", padx=(6, 0))
+        marco = tk.Frame(fila, bg=d.GRAFITO, highlightthickness=1, highlightbackground=d.METAL,
+                         highlightcolor=d.ACERO)
+        marco.pack(side="left", fill="x", expand=True)
+        self.entrada = tk.Entry(marco, bg=d.GRAFITO, fg=d.BLANCO, insertbackground=d.BLANCO,
+                                relief="flat", bd=0, highlightthickness=0, font=self.F("texto", 11))
+        self.entrada.pack(fill="x", padx=12, ipady=7)
+        self.entrada.bind("<Return>", lambda e: self.enviar())
+        self.entrada.bind("<Key>", lambda e: self._salir_modo_voz())
+        self.lienzo_chat = tk.Canvas(v, bg=d.NEGRO, highlightthickness=0)
+        self.lienzo_chat.bind("<Configure>", lambda e: self._dibujar_chat())
+        self._rueda(self.lienzo_chat)
+
+    def _alto_avatar(self):
+        if self.modo_voz:
+            return d.ALTO_AVATAR["voz"]
+        return d.ALTO_AVATAR["chat" if self.conversando else "inicio"]
+
+    def _ir_al_chat(self):
+        # Al empezar a conversar, el avatar se reduce y sube con suavidad;
+        # sigue presente encima de la conversación.
+        self.mostrar_vista("inicio")
+        if self.conversando:
+            return
+        self.conversando = True
+        self.accesos.pack_forget()
+        self.lbl_reloj.pack_forget()
+        self.lienzo_chat.pack(fill="both", expand=True, padx=12)
+        self._animar_alto_avatar()
+
+    def _animar_alto_avatar(self):
+        desde = self.lienzo_avatar.winfo_height()
+        hasta = self._alto_avatar() + 40
+
+        def paso(e):
+            self.lienzo_avatar.config(height=round(desde + (hasta - desde) * e))
+        animar(self.root, 0 if self.prefs["animaciones_reducidas"] else d.LENTA, paso)
+
+    def _menu_formas(self, evento):
+        # Clic en el avatar: elegir forma a mano (o volver a automática).
+        menu = tk.Menu(self.root, tearoff=0, bg=d.GRAFITO, fg=d.BLANCO, activebackground=d.METAL,
+                       activeforeground=d.BLANCO, font=self.F("indicador", 11), bd=0)
+        for forma in avatar.FORMAS:
+            menu.add_command(label=avatar.NOMBRES[forma],
+                             command=lambda f=forma: self._elegir_forma(f))
+        menu.add_separator()
+        menu.add_command(label="AUTOMÁTICA", command=lambda: self._elegir_forma("auto"))
+        menu.tk_popup(evento.x_root, evento.y_root)
+
+    def _elegir_forma(self, forma):
+        # Mismo camino que pedirlo por texto o voz («entra en modo ...»).
+        self._chat("casper", casper._cambiar_forma(forma))
+
+    def _avatar(self, alto):
+        if alto not in self._avatares:
+            self._avatares[alto] = avatar.Avatar(alto=alto, fondo=d.NEGRO)
+        return self._avatares[alto]
+
+    def _cuadro(self, alto, t):
+        # Un fotograma del rostro con el estado, la forma y los gestos actuales.
+        a = self._avatar(alto)
+        ahora = time.perf_counter()
+        reducido = self.prefs["animaciones_reducidas"]
+        p = (ahora - self._arranque) / d.ARRANQUE
+        if p < 1 and not reducido:
+            return a.ensamblar(self.forma, p)
+        f = suavizar((ahora - self._cambio_forma) / avatar.TRANSICION)
+        inicio, dur = self._pulso
+        pulso = max(0.0, 1 - (ahora - inicio) / max(0.15, dur)) if self.estado == "hablando" else 0.0
+        if self._mirada["desde"] is not None:
+            # Mirada fija: ojos encendidos y quietos, y la cabeza se ladea.
+            return a.cuadro(self._forma_previa, self.forma, f, "sarcasmo", t, brillo=1.0,
+                            angulo=avatar.inclinacion(ahora - self._mirada["desde"]))
+        apertura = 1.0 if reducido else apertura_ojos(t)
+        return a.cuadro(self._forma_previa, self.forma, f, self.estado, t,
+                        apertura=apertura, pulso=pulso)
+
+    def _pintar_rostro(self, lienzo, alto, t, ondas):
+        from PIL import ImageTk
+        w, h = lienzo.winfo_width(), lienzo.winfo_height()
+        if w < 10 or h < 10:
+            return
+        alto = max(40, min(alto, h - (40 if ondas else 10)))
+        base = min((v for v in self._avatares if v >= alto), default=max(self._avatares))
+        img = self._cuadro(base, t)
+        if base != alto:
+            img = img.resize((round(img.width * alto / img.height), alto))
+        dy = 0 if self.prefs["animaciones_reducidas"] else flotacion(t)
+        self._fotos[lienzo] = ImageTk.PhotoImage(img)
+        lienzo.delete("rostro")
+        cy = (h - (34 if ondas else 0)) / 2 + dy
+        lienzo.create_image(w / 2, cy, image=self._fotos[lienzo], tags="rostro")
+        if ondas:
+            # Ondas de audio reales (nivel del micrófono por bloque).
+            n, ancho = len(self._niveles), 4
+            x0, base_y = w / 2 - n * (ancho + 3) / 2, h - 14
+            for i, nivel_ in enumerate(self._niveles):
+                alto_barra = 2 + min(1.0, nivel_ / 4000) * 26
+                x = x0 + i * (ancho + 3)
+                lienzo.create_rectangle(x, base_y - alto_barra, x + ancho, base_y,
+                                        fill=d.BLANCO if nivel_ > voz.UMBRAL_VOZ else d.ACERO,
+                                        outline="", tags="rostro")
+
+    def _dibujar_avatares(self, t):
+        ondas = self.estado == "escuchando"
+        if self.compacto is not None:
+            self._pintar_rostro(self.compacto_lienzo, d.ALTO_AVATAR["compacto"], t, ondas)
+        elif self.root.state() != "withdrawn" and self._vista == "inicio":
+            # Solo se pinta lo que se ve: ventana oculta = CPU en reposo.
+            self._pintar_rostro(self.lienzo_avatar, self._alto_avatar(), t, ondas)
+        modo = "manual" if avatar.forma_manual["forma"] else "automática"
+        self.lbl_estado.config(text=f"FORMA {avatar.NOMBRES[self.forma]} ({modo})  ·  "
+                                    f"{avatar.ETIQUETAS[self.estado]}")
+
+    def _aplicar_forma_a_la_interfaz(self):
+        # INDUSTRIAL: acentos rojos pequeños. ENCUBIERTO: interfaz discreta,
+        # menos luz y secundarios ocultos. Los demás: la base OBSIDIAN.
+        self.linea_forma.config(bg=d.ROJO if self.forma == "industrial" else d.METAL)
+        discreto = self.forma == "encubierto"
+        for w in (self.lbl_reloj, self.lbl_estado):
+            w.config(fg=d.ACERO if discreto else d.PLATA)
+        self.lbl_saludo.config(fg=d.PLATA if discreto else d.BLANCO)
+        if discreto and self.panel_derecho.winfo_ismapped():
+            self.alternar_panel()
+
+    # -- conversación --
     def _rueda(self, lienzo):
         # La rueda del ratón solo mueve este lienzo mientras el puntero está encima.
         lienzo.bind("<Enter>", lambda e: lienzo.bind_all(
             "<MouseWheel>", lambda ev: lienzo.yview_scroll(-ev.delta // 120, "units")))
         lienzo.bind("<Leave>", lambda e: lienzo.unbind_all("<MouseWheel>"))
 
-    # -- pestaña Hoy --
-    def _crear_hoy(self, marco):
-        # Banner de recordatorio: oculto hasta que suene uno; entra deslizándose
-        # desde arriba dentro de un marco cuya altura se anima. Clic lo cierra.
-        self.banner_marco = tk.Frame(marco, bg=FONDO, height=1)
-        self.banner = Caja(self.banner_marco, color=SOL, radio=12, pad=4)
-        self.banner_lbl = tk.Label(self.banner.dentro, bg=SOL, fg=FONDO, anchor="w",
-                                   justify="left", wraplength=360, cursor="hand2",
-                                   font=("Segoe UI", 10, "bold"), padx=10, pady=4)
-        self.banner_lbl.pack(fill="x")
-        for w in (self.banner, self.banner.dentro, self.banner_lbl):
-            w.bind("<Button-1>", lambda e: self._deslizar_banner(abrir=False))
-        self._banner_f = 0.0
-        self._cortar_banner = lambda terminar=False: None
-
-        self.caja_hoy = Caja(marco, radio=16, pad=8, llenar=True)
-        self.caja_hoy.pack(fill="both", expand=True)
-        self.txt_hoy = tk.Text(self.caja_hoy.dentro, bg=FONDO_2, fg=BLANCO, relief="flat",
-                               bd=0, highlightthickness=0, wrap="word",
-                               font=("Segoe UI", 10), padx=8, pady=4, spacing1=2)
-        self.txt_hoy.tag_config("titulo", foreground=SOL, font=("Segoe UI", 11, "bold"),
-                                spacing1=4, spacing3=4)
-        self.txt_hoy.pack(fill="both", expand=True)
-
-    def _deslizar_banner(self, abrir):
-        self._cortar_banner()
-        self.banner_lbl.update_idletasks()
-        alto = self.banner_lbl.winfo_reqheight() + 2 * self.banner.pad
-        total = alto + 10  # el banner más el aire que lo separa del informe
-        if abrir:
-            self.banner_marco.pack(fill="x", before=self.caja_hoy)
-        desde, hasta = self._banner_f, (1.0 if abrir else 0.0)
-
-        def paso(e):
-            self._banner_f = desde + (hasta - desde) * e
-            h = max(1, round(total * self._banner_f))
-            self.banner_marco.config(height=h)
-            self.banner.place(x=0, y=h - total, relwidth=1, height=alto)
-
-        self._cortar_banner = animar(self.root, 0.2, paso,
-                                     None if abrir else self.banner_marco.pack_forget)
-
-    # -- avisos de recordatorio --
-    def _encolar_aviso(self, texto):
-        self.cola.put(lambda: self.aviso(texto))
-
-    def aviso(self, texto):
-        self.banner_lbl.config(text=texto_aviso(texto) + "   ✕")
-        self._deslizar_banner(abrir=True)
-        self._chat("casper", texto_aviso(texto))
-        self.mostrar()
-
-    def cargar_hoy(self):
-        self._escribir_hoy([("Cargando el informe de hoy…", "")])
-        self.en_fondo(lambda: armar_hoy(casper.cmd_resumen(), casper.cmd_ver_tareas(),
-                                        casper.cmd_ver_recordatorios(), casper.cmd_ver_notas()),
-                      self._escribir_hoy)
-
-    def _escribir_hoy(self, secciones):
-        if isinstance(secciones, str):  # el hilo devolvió un error
-            secciones = [("Error", secciones)]
-        txt = self.txt_hoy
-        txt.config(state="normal")
-        txt.delete("1.0", "end")
-        for titulo, cuerpo in secciones:
-            txt.insert("end", titulo + "\n", "titulo")
-            if cuerpo:
-                txt.insert("end", cuerpo + "\n\n")
-        txt.config(state="disabled")
-
-    # -- pestaña Chat --
-    def _crear_chat(self, marco):
-        chips = tk.Frame(marco, bg=FONDO)
-        chips.pack(fill="x", side="bottom", pady=(10, 0))
-        for etiqueta, mensaje in (("clima", "clima bogota"), ("dólar", "dolar"),
-                                  ("resumen", "resumen"), ("qué sabes de mí", "que sabes de mi")):
-            Pildora(chips, etiqueta, lambda m=mensaje: self.enviar(m), FONDO_2, texto_color=SOL,
-                    fuente=("Segoe UI", 9), padx=11, pady=4).pack(side="left", padx=(0, 6))
-        fila = tk.Frame(marco, bg=FONDO)
-        fila.pack(fill="x", side="bottom", pady=(10, 0))
-        Pildora(fila, "Enviar", self.enviar, CEREZA).pack(side="right", padx=(8, 0))
-        caja = Caja(fila, radio=99, pad=5)
-        caja.pack(side="left", fill="x", expand=True)
-        self.entrada = tk.Entry(caja.dentro, bg=FONDO_2, fg=BLANCO, insertbackground=BLANCO,
-                                relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", 11))
-        self.entrada.pack(fill="x", padx=10, ipady=3)
-        self.entrada.bind("<Return>", lambda e: self.enviar())
-        self.lienzo_chat = tk.Canvas(marco, bg=FONDO, highlightthickness=0)
-        self.lienzo_chat.pack(fill="both", expand=True)
-        self.lienzo_chat.bind("<Configure>", lambda e: self._dibujar_chat())
-        self._rueda(self.lienzo_chat)
-
     def _chat(self, quien, texto):
+        if not self.conversando:
+            self._ir_al_chat()
         self.mensajes.append((quien, texto))
         self._dibujar_chat()
         self.lienzo_chat.yview_moveto(1)
+        if self.compacto is not None and quien == "casper":
+            self.compacto_aviso.config(text=texto[:140] + ("…" if len(texto) > 140 else ""))
 
     def _dibujar_chat(self):
-        # Redibuja todas las burbujas: así se reajustan si cambia el ancho.
+        # Redibuja todos los mensajes: así se reajustan si cambia el ancho.
         c = self.lienzo_chat
         c.delete("all")
-        ancho, y = max(200, c.winfo_width()), 8
+        ancho, y = max(200, c.winfo_width()), 10
         px, py = BURBUJA_PAD
         for quien, texto in self.mensajes:
             der = quien == "tu"
-            c.create_text(ancho - BURBUJA_MARGEN - 6 if der else BURBUJA_MARGEN + 6, y,
-                          text="Tú" if der else "Casper", anchor="ne" if der else "nw",
-                          fill=GRIS, font=("Segoe UI", 8, "bold"))
+            c.create_text(ancho - BURBUJA_MARGEN if der else BURBUJA_MARGEN, y,
+                          text="TÚ" if der else "CASPER", anchor="ne" if der else "nw",
+                          fill=d.ACERO, font=self.F("indicador", 9))
             y += 16
             t = c.create_text(0, 0, text=texto, width=ancho_max_texto(ancho), anchor="nw",
-                              fill=BLANCO, font=("Segoe UI", 10))
+                              fill=d.BLANCO, font=self.F("texto", 10))
             bx1, by1, bx2, by2 = c.bbox(t)
             x1, y1, x2, y2 = caja_burbuja(quien, ancho, bx2 - bx1, by2 - by1, y)
             c.coords(t, x1 + px, y1 + py)
-            b = c.create_polygon(puntos_redondeados(x1, y1, x2, y2, 14),
-                                 fill=TEAL if der else BURBUJA_CASPER, outline="")
+            b = c.create_rectangle(x1, y1, x2, y2, fill=d.METAL if der else d.GRAFITO, outline="")
             c.tag_lower(b, t)
-            y = y2 + 14
-        c.configure(scrollregion=(0, 0, ancho, y))
+            if not der:  # la firma de Casper: un filo blanco a la izquierda
+                c.create_rectangle(x1, y1, x1 + 2, y2, fill=d.BLANCO, outline="")
+            y = y2 + 16
+        self._y_chat = y
+        c.configure(scrollregion=(0, 0, ancho, y + 30))
+
+    def _dibujar_escribiendo(self, t):
+        # Indicador de escritura: tres cuadrados que se encienden en orden.
+        c = self.lienzo_chat
+        c.delete("escribiendo")
+        if not self.conversando or self.estado == "escuchando":
+            return
+        y = getattr(self, "_y_chat", 10)
+        for i in range(3):
+            k = (math.sin(2 * math.pi * (t * 1.4 - i / 3)) + 1) / 2
+            x = BURBUJA_MARGEN + i * 10
+            c.create_rectangle(x, y, x + 5, y + 5, fill=_mezclar(d.METAL, d.BLANCO, k),
+                               outline="", tags="escribiendo")
 
     def enviar(self, texto=None, hablar=False):
         texto = (texto if texto is not None else self.entrada.get()).strip()
         if not texto or self.ocupado:
             return
         self.entrada.delete(0, "end")
-        self.tabs.select(1)
+        self._ir_al_chat()
         self._chat("tu", texto)
-        self.ocupado, self.estado = True, "pensando"
+        self.ultimo_mensaje = texto
+        self.ocupado = True
+        self._evento("turno")
         self._turno = {"herramientas": [], "modelos": [], "desde": time.perf_counter()}
+        self._anotar(f"turno  «{texto[:40]}»")
         self.en_fondo(lambda: responder(texto), lambda r: self._respuesta(texto, r, hablar))
 
     def _respuesta(self, pregunta, respuesta, hablar):
@@ -721,10 +778,11 @@ class Cara:
         # marca ⟨mirada⟩, que main ya quitó), Casper se queda mirando fijo
         # y ladea la cabeza antes de contestar. Raro a propósito (avatar.py).
         ahora = time.perf_counter()
-        if self.avatar is not None and isinstance(respuesta, str) and avatar.mirada_toca(
+        if isinstance(respuesta, str) and avatar.mirada_toca(
                 casper.ultimo_gesto["mirada"], avatar.es_error(respuesta), ahora,
                 self._mirada["ultima"], random.random()):
             self._mirada.update(desde=ahora, ultima=ahora)
+            self._evento("mirada")
 
             def despues():
                 self._mirada["desde"] = None
@@ -736,6 +794,8 @@ class Cara:
     def _mostrar_respuesta(self, pregunta, respuesta, hablar):
         self._turno["desde"] = None  # la forma del turno se queda un momento y vuelve a CORE
         self.root.after(4000, self._volver_a_core)
+        if agente.ultimo_turno["modelos"]:
+            self._modelo_activo(agente.ultimo_turno["modelos"][-1])
         if respuesta == "salir":  # en la cara, "salir" esconde la ventana
             respuesta = "Hasta luego. Sigo en la bandeja."
             self.root.after(800, self.root.withdraw)
@@ -744,52 +804,146 @@ class Cara:
             # Igual que la CLI: cada turno queda en la memoria del cerebro.
             memoria.guardar_turno("usuario", pregunta)
             memoria.guardar_turno("casper", respuesta)
-        self.cargar_memoria()  # "recuerda que..." u "olvida" cambian la lista
-        if hablar and respuesta:
-            self.estado = "hablando"
-            self.en_fondo(lambda: casper.hablar(respuesta), lambda _: self._listo())
+        self._pintar_panel()
+        self.lienzo_chat.delete("escribiendo")
+        # El estado sale de lo que pasó de verdad en el turno.
+        if casper._confirmacion_pendiente.get("funcion"):
+            evento = "confirmacion"
+        elif isinstance(respuesta, str) and avatar.es_error(respuesta):
+            evento = "error"
+        elif respuesta == casper.RESPUESTA_DESCONOCIDA:
+            evento = "desconocido"
+        elif self._turno["herramientas"]:
+            evento = "respuesta_ok"
         else:
-            self._listo()
+            evento = "listo"
+        if hablar and respuesta:
+            self._evento("hablar")
+            self.en_fondo(lambda: casper.hablar(respuesta, al_palabra=self._palabra),
+                          lambda _: self._listo(evento))
+        else:
+            self._listo(evento)
 
-    def _listo(self):
-        self.ocupado, self.estado = False, "reposo"
+    def _palabra(self, duracion):
+        # Llega desde el hilo de la voz en el instante de cada palabra.
+        self._pulso = (time.perf_counter(), duracion)
+
+    def _listo(self, evento="listo"):
+        self.ocupado = False
+        self._evento(evento)
 
     # -- voz --
     def voz(self):
         if self.ocupado:
             return
-        self.ocupado, self.estado = True, "escuchando"
-        self.en_fondo(casper.escuchar, self._escuchado)
+        self.modo_voz = True
+        self._ir_al_chat()
+        self.lienzo_chat.pack_forget()  # modo voz: fuera lo innecesario, el rostro crece
+        self._animar_alto_avatar()
+        self.ocupado = True
+        self._evento("escuchar")
+        self._niveles.extend([0.0] * 40)
+        self.en_fondo(lambda: casper.escuchar(al_nivel=self._niveles.append), self._escuchado)
 
     def _escuchado(self, resultado):
         texto, error = resultado if isinstance(resultado, tuple) else (None, resultado)
         self._listo()
         if error:
-            self.tabs.select(1)
+            self._salir_modo_voz()
             self._chat("casper", error)
         else:
             self.enviar(texto, hablar=True)
 
-    # -- pestaña Memoria --
-    def _crear_memoria(self, marco):
+    def _salir_modo_voz(self):
+        if not self.modo_voz:
+            return
+        self.modo_voz = False
+        if self.conversando:
+            self.lienzo_chat.pack(fill="both", expand=True, padx=12)
+        self._animar_alto_avatar()
+
+    # -- avisos de recordatorio --
+    def _encolar_aviso(self, texto):
+        self.cola.put(lambda: self.aviso(texto))
+
+    def aviso(self, texto):
+        self.aviso_lbl.config(text=texto_aviso(texto) + "     ✕")
+        self.aviso_lbl.pack(fill="x", padx=28, pady=(0, 10), after=self.lbl_estado)
+        self._chat("casper", texto_aviso(texto))
+        if self.compacto is None:
+            self.mostrar()
+
+    # -- vistas secundarias (solo datos reales) --
+    def _vista_texto(self, clave, titulo):
+        v = self.vistas[clave] = tk.Frame(self.centro, bg=d.NEGRO)
+        tk.Label(v, text=d.titulo_espaciado(titulo), bg=d.NEGRO, fg=d.BLANCO,
+                 font=self.F("titulo", 14)).pack(anchor="w", padx=28, pady=(24, 12))
+        txt = tk.Text(v, bg=d.CARBON, fg=d.BLANCO, relief="flat", bd=0, highlightthickness=0,
+                      wrap="word", font=self.F("texto", 10), padx=16, pady=12, spacing1=2)
+        txt.tag_config("titulo", foreground=d.PLATA, font=self.F("indicador", 12),
+                       spacing1=8, spacing3=4)
+        txt.pack(fill="both", expand=True, padx=28, pady=(0, 24))
+        return v, txt
+
+    def _escribir(self, txt, secciones):
+        if isinstance(secciones, str):  # el hilo devolvió un error
+            secciones = [("Error", secciones)]
+        txt.config(state="normal")
+        txt.delete("1.0", "end")
+        for titulo, cuerpo in secciones:
+            txt.insert("end", titulo.upper() + "\n", "titulo")
+            if cuerpo:
+                txt.insert("end", cuerpo + "\n\n")
+        txt.config(state="disabled")
+
+    def _crear_tareas(self):
+        _, self.txt_hoy = self._vista_texto("tareas", "Tareas")
+
+    def cargar_hoy(self):
+        self._escribir(self.txt_hoy, [("Cargando…", "")])
+        self.en_fondo(lambda: armar_hoy(casper.cmd_resumen(), casper.cmd_ver_tareas(),
+                                        casper.cmd_ver_recordatorios(), casper.cmd_ver_notas()),
+                      lambda s: self._escribir(self.txt_hoy, s))
+
+    def _crear_conversaciones(self):
+        _, self.txt_conv = self._vista_texto("conversaciones", "Conversaciones")
+
+    def cargar_conversaciones(self):
+        turnos = memoria.obtener_historial(60)
+        cuerpo = "\n\n".join(f"{'TÚ' if rol == 'usuario' else 'CASPER'}:  {texto}"
+                             for rol, texto in turnos) or "Aún no hay conversaciones guardadas."
+        self._escribir(self.txt_conv, [("Últimos turnos guardados", cuerpo)])
+
+    def _crear_sistema(self):
+        _, self.txt_sistema = self._vista_texto("sistema", "Sistema")
+
+    def cargar_sistema(self):
+        def leer():
+            import conectores
+            return [("Equipo", casper.cmd_estado()), ("Batería", casper.cmd_bateria()),
+                    ("Cerebro", "Casper elige el modelo según la tarea (visión y datos "
+                     "personales: Gemini; razonamiento duro: Nemotron o Pro; lo diario: "
+                     "Flash-Lite; sin red: Ollama).\nÚltimo turno: " + (", ".join(
+                         agente.nombre_modelo(m) for m in agente.ultimo_turno["modelos"])
+                         or "aún ninguno")),
+                    ("Cuentas conectadas", conectores.estado())]
+        self._escribir(self.txt_sistema, [("Cargando…", "")])
+        self.en_fondo(leer, lambda s: self._escribir(self.txt_sistema, s))
+
+    def _crear_memoria(self):
+        v = self.vistas["memoria"] = tk.Frame(self.centro, bg=d.NEGRO)
+        tk.Label(v, text=d.titulo_espaciado("Memoria"), bg=d.NEGRO, fg=d.BLANCO,
+                 font=self.F("titulo", 14)).pack(anchor="w", padx=28, pady=(24, 12))
         self.busqueda = tk.StringVar()
         self.busqueda.trace_add("write", lambda *a: self.cargar_memoria())
-        tk.Label(marco, text="Buscar", bg=FONDO, fg=GRIS,
-                 font=("Segoe UI", 9)).pack(anchor="w", padx=4, pady=(2, 4))
-        caja = Caja(marco, radio=99, pad=5)
-        caja.pack(fill="x", pady=(0, 10))
-        tk.Entry(caja.dentro, textvariable=self.busqueda, bg=FONDO_2, fg=BLANCO,
-                 insertbackground=BLANCO, relief="flat", bd=0, highlightthickness=0,
-                 font=("Segoe UI", 11)).pack(fill="x", padx=10, ipady=3)
-        # Lista con scroll: un Frame dentro de un Canvas con Scrollbar.
-        cont = tk.Frame(marco, bg=FONDO)
-        cont.pack(fill="both", expand=True)
-        lienzo = self.lienzo_mem = tk.Canvas(cont, bg=FONDO, highlightthickness=0)
-        barra = ttk.Scrollbar(cont, orient="vertical", command=lienzo.yview)
-        lienzo.configure(yscrollcommand=barra.set)
-        barra.pack(side="right", fill="y", padx=(6, 0))
-        lienzo.pack(side="left", fill="both", expand=True)
-        self.lista_mem = tk.Frame(lienzo, bg=FONDO)
+        marco = tk.Frame(v, bg=d.GRAFITO, highlightthickness=1, highlightbackground=d.METAL)
+        marco.pack(fill="x", padx=28, pady=(0, 12))
+        tk.Entry(marco, textvariable=self.busqueda, bg=d.GRAFITO, fg=d.BLANCO,
+                 insertbackground=d.BLANCO, relief="flat", bd=0, highlightthickness=0,
+                 font=self.F("texto", 11)).pack(fill="x", padx=12, ipady=6)
+        lienzo = tk.Canvas(v, bg=d.NEGRO, highlightthickness=0)
+        lienzo.pack(fill="both", expand=True, padx=28, pady=(0, 20))
+        self.lista_mem = tk.Frame(lienzo, bg=d.NEGRO)
         ventana = lienzo.create_window((0, 0), window=self.lista_mem, anchor="nw")
         self.lista_mem.bind("<Configure>",
                             lambda e: lienzo.configure(scrollregion=lienzo.bbox("all")))
@@ -802,32 +956,174 @@ class Cara:
         hechos = filtrar_hechos(memoria.listar_hechos(), self.busqueda.get())
         if not hechos:
             tk.Label(self.lista_mem, text="Nada por aquí. En el chat: recuerda que …",
-                     bg=FONDO, fg=GRIS, font=("Segoe UI", 10)).pack(anchor="w", padx=4)
+                     bg=d.NEGRO, fg=d.ACERO, font=self.F("texto", 10)).pack(anchor="w")
         for pos, texto in hechos:
-            fila = Caja(self.lista_mem, radio=12, pad=6)
-            fila.pack(fill="x", pady=3)
-            Pildora(fila.dentro, "olvidar", lambda p=pos: self.olvidar(p),
-                    _mezclar(FONDO_2, CEREZA, 0.15), texto_color=CEREZA, fondo=FONDO_2,
-                    fuente=("Segoe UI", 9), padx=10, pady=3).pack(side="right", padx=(6, 2))
-            tk.Label(fila.dentro, text=texto, bg=FONDO_2, fg=BLANCO, anchor="w", justify="left",
-                     wraplength=290, font=("Segoe UI", 10)).pack(side="left", padx=6, pady=2)
+            fila = tk.Frame(self.lista_mem, bg=d.CARBON)
+            fila.pack(fill="x", pady=2)
+            Boton(fila, "OLVIDAR", lambda p=pos: self.olvidar(p), self.F("indicador", 9),
+                  color=d.ROJO_VIVO, padx=8, pady=1).pack(side="right", padx=8, pady=6)
+            tk.Label(fila, text=texto, bg=d.CARBON, fg=d.BLANCO, anchor="w", justify="left",
+                     wraplength=560, font=self.F("texto", 10)).pack(side="left", padx=12, pady=6)
 
     def olvidar(self, posicion):
         memoria.borrar_hecho(posicion)
         self.cargar_memoria()
 
-    # -- pie --
-    def toggle_cerebro(self):
-        nuevo = alternar_proveedor()
-        try:
-            guardar_proveedor(nuevo)
-        except OSError:
-            pass  # sin disco no se recuerda, pero el cambio en caliente sí vale
-        self.lbl_cerebro.config(text=etiqueta_proveedor(nuevo))
+    def _crear_configuracion(self):
+        v = self.vistas["configuracion"] = tk.Frame(self.centro, bg=d.NEGRO)
+        tk.Label(v, text=d.titulo_espaciado("Configuración"), bg=d.NEGRO, fg=d.BLANCO,
+                 font=self.F("titulo", 14)).pack(anchor="w", padx=28, pady=(24, 16))
+
+        def titulo(texto):
+            tk.Label(v, text=texto, bg=d.NEGRO, fg=d.PLATA,
+                     font=self.F("indicador", 12)).pack(anchor="w", padx=28, pady=(10, 4))
+
+        titulo("VOZ")
+        if self.prefs["voz_local"]:
+            actual = VOCES[-1][0]
+        else:
+            actual = next((e for e, v_ in VOCES if v_ == self.prefs["voz"]), VOCES[0][0])
+        self.voz_elegida = tk.StringVar(value=actual)
+        for etiqueta, _ in VOCES:
+            tk.Radiobutton(v, text=etiqueta, value=etiqueta, variable=self.voz_elegida,
+                           command=self._guardar_voz, bg=d.NEGRO, fg=d.BLANCO,
+                           selectcolor=d.GRAFITO, activebackground=d.NEGRO,
+                           activeforeground=d.BLANCO, font=self.F("texto", 10), anchor="w",
+                           highlightthickness=0, bd=0).pack(anchor="w", padx=40)
+        tk.Label(v, text="Las voces neuronales envían el texto que Casper dice a Microsoft "
+                         "para sintetizarlo (se enciende NUBE). La de Windows no sale del equipo.",
+                 bg=d.NEGRO, fg=d.ACERO, font=self.F("texto", 9), wraplength=620,
+                 justify="left").pack(anchor="w", padx=40, pady=(4, 6))
+        Boton(v, "PROBAR VOZ", self._probar_voz, self.F("indicador", 10),
+              fondo=d.NEGRO).pack(anchor="w", padx=40)
+        titulo("INTERFAZ")
+        self.var_reducir = tk.BooleanVar(value=self.prefs["animaciones_reducidas"])
+        self.var_encima = tk.BooleanVar(value=self.prefs["siempre_encima"])
+        for texto, var in (("Reducir animaciones", self.var_reducir),
+                           ("Siempre encima", self.var_encima)):
+            tk.Checkbutton(v, text=texto, variable=var, command=self._guardar_interfaz,
+                           bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO,
+                           activebackground=d.NEGRO, activeforeground=d.BLANCO,
+                           font=self.F("texto", 10), highlightthickness=0, bd=0).pack(
+                anchor="w", padx=40)
+
+    def _guardar_voz(self):
+        voz_ = dict(VOCES)[self.voz_elegida.get()]
+        cambios = {"voz_local": voz_ is None}
+        if voz_:
+            cambios["voz"] = voz_
+        self.prefs = preferencias.guardar(**cambios)
+
+    def _probar_voz(self):
+        if self.ocupado:
+            return
+        self.ocupado = True
+        self._evento("hablar")
+        self.en_fondo(lambda: casper.hablar("Sistemas en línea, David. Cuando quieras.",
+                                            al_palabra=self._palabra), lambda _: self._listo())
+
+    def _guardar_interfaz(self):
+        self.prefs = preferencias.guardar(animaciones_reducidas=self.var_reducir.get(),
+                                          siempre_encima=self.var_encima.get())
+        self.root.attributes("-topmost", self.prefs["siempre_encima"])
+
+    def alternar_encima(self):
+        self.var_encima.set(not self.var_encima.get())
+        self._guardar_interfaz()
+
+    # -- panel derecho: contexto real del turno --
+    def _crear_panel_derecho(self):
+        p = self.panel_derecho
+        tk.Label(p, text=d.titulo_espaciado("Contexto"), bg=d.CARBON, fg=d.BLANCO,
+                 font=self.F("titulo", 11)).pack(anchor="w", padx=16, pady=(16, 8))
+        self.txt_panel = tk.Text(p, bg=d.CARBON, fg=d.BLANCO, relief="flat", bd=0,
+                                 highlightthickness=0, wrap="word", font=self.F("tecnica", 9),
+                                 padx=16, pady=4)
+        self.txt_panel.tag_config("titulo", foreground=d.PLATA, font=self.F("indicador", 11),
+                                  spacing1=10, spacing3=4)
+        self.txt_panel.pack(fill="both", expand=True)
+
+    def alternar_panel(self):
+        if self.panel_derecho.winfo_ismapped():
+            self.panel_derecho.pack_forget()
+        else:
+            self.panel_derecho.pack(side="right", fill="y", before=self.centro)
+            self.root.update_idletasks()
+            self._pintar_panel()
+
+    def _pintar_panel(self):
+        if not self.panel_derecho.winfo_ismapped():
+            return
+        modelos = self._turno["modelos"] or agente.ultimo_turno["modelos"]
+        relevantes = memoria_relevante(memoria.listar_hechos(), self.ultimo_mensaje)
+        usados = ", ".join(dict.fromkeys(agente.nombre_modelo(m) for m in modelos)) or "—"
+        modo = "manual" if avatar.forma_manual["forma"] else "automática"
+        secciones = [
+            ("Contexto activo", f"forma   {avatar.NOMBRES[self.forma]} ({modo})\n"
+                                f"estado  {avatar.ETIQUETAS[self.estado]}\n"
+                                f"modelo  {usados}"),
+            ("Herramientas del turno", "\n".join(self._turno["herramientas"]) or "ninguna"),
+            ("Memoria relevante", "\n".join(f"· {h}" for h in relevantes) or "nada relacionado"),
+            ("Registro de acciones", "\n".join(reversed(self.registro)) or "sin acciones aún"),
+        ]
+        self._escribir(self.txt_panel, secciones)
+
+    # -- modo compacto: el rostro flotando, siempre a mano --
+    def abrir_compacto(self):
+        if self.compacto is not None:
+            return
+        top = self.compacto = tk.Toplevel(self.root, bg=d.NEGRO, highlightthickness=1,
+                                          highlightbackground=d.METAL)
+        top.overrideredirect(True)  # sin marco: se mueve arrastrando el rostro
+        top.attributes("-topmost", True)
+        x = self.root.winfo_screenwidth() - 300
+        top.geometry(f"260x300+{x}+80")
+        self.compacto_lienzo = tk.Canvas(top, bg=d.NEGRO, highlightthickness=0, height=170)
+        self.compacto_lienzo.pack(fill="x")
+        self.compacto_aviso = tk.Label(top, bg=d.NEGRO, fg=d.PLATA, font=self.F("texto", 9),
+                                       wraplength=236, justify="left", anchor="w")
+        self.compacto_aviso.pack(fill="x", padx=12)
+        fila = tk.Frame(top, bg=d.NEGRO)
+        fila.pack(fill="x", side="bottom", padx=10, pady=10)
+        Boton(fila, "⤢", self.cerrar_compacto, self.F("indicador", 11), fondo=d.NEGRO,
+              padx=8, pady=1).pack(side="right", padx=(6, 0))
+        Boton(fila, "MIC", self.voz, self.F("indicador", 10), fondo=d.NEGRO,
+              color=d.BLANCO, padx=8, pady=1).pack(side="right", padx=(6, 0))
+        marco = tk.Frame(fila, bg=d.GRAFITO, highlightthickness=1, highlightbackground=d.METAL)
+        marco.pack(side="left", fill="x", expand=True)
+        entrada = tk.Entry(marco, bg=d.GRAFITO, fg=d.BLANCO, insertbackground=d.BLANCO,
+                           relief="flat", bd=0, font=self.F("texto", 10))
+        entrada.pack(fill="x", padx=8, ipady=4)
+
+        def enviar_compacto(e=None):
+            texto = entrada.get()
+            entrada.delete(0, "end")
+            self.enviar(texto)
+        entrada.bind("<Return>", enviar_compacto)
+
+        def agarrar(e):
+            self._arrastre = (e.x_root - top.winfo_x(), e.y_root - top.winfo_y())
+
+        def mover(e):
+            dx, dy = self._arrastre
+            top.geometry(f"+{e.x_root - dx}+{e.y_root - dy}")
+        self.compacto_lienzo.bind("<ButtonPress-1>", agarrar)
+        self.compacto_lienzo.bind("<B1-Motion>", mover)
+        self.compacto_lienzo.bind("<Double-Button-1>", lambda e: self.cerrar_compacto())
+        self.root.withdraw()
+
+    def cerrar_compacto(self):
+        if self.compacto is None:
+            return
+        self.compacto.destroy()
+        self.compacto = None
+        self.mostrar()
 
     # -- acciones del tray (llegan desde el hilo de pystray, van por la cola) --
     def alternar_ventana(self):
-        if self.root.state() == "withdrawn":
+        if self.compacto is not None:
+            self.cerrar_compacto()
+        elif self.root.state() == "withdrawn":
             self.mostrar()
         else:
             self.root.withdraw()
@@ -838,9 +1134,9 @@ class Cara:
         self.root.focus_force()
 
     def informe(self):
+        self.cerrar_compacto()
         self.mostrar()
-        self.tabs.select(0)
-        self.cargar_hoy()
+        self.mostrar_vista("tareas")
 
 
 def iniciar():
@@ -859,7 +1155,8 @@ def iniciar():
     icono = pystray.Icon("casper", crear_icono(), "Casper", pystray.Menu(
         # default=True: el clic izquierdo sobre el icono abre/cierra la ventana.
         pystray.MenuItem("Abrir", accion(cara.alternar_ventana), default=True),
-        pystray.MenuItem("Informe", accion(cara.informe)),
+        pystray.MenuItem("Compacto", accion(cara.abrir_compacto)),
+        pystray.MenuItem("Tareas de hoy", accion(cara.informe)),
         pystray.MenuItem("Salir", salir),
     ))
     icono.run_detached()

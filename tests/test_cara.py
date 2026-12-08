@@ -20,20 +20,6 @@ def test_nombre_corto_es_el_primer_nombre():
     assert cara.nombre_corto() == "David"
 
 
-def test_estados_del_orbe():
-    assert set(cara.ESTADOS_ORBE) == {"reposo", "escuchando", "pensando", "hablando"}
-    # Escuchando pulsa más rápido que el reposo.
-    assert cara.ESTADOS_ORBE["escuchando"]["periodo"] < cara.ESTADOS_ORBE["reposo"]["periodo"]
-    assert cara.ESTADOS_ORBE["pensando"]["adorno"] == "anillo"
-    assert cara.ESTADOS_ORBE["hablando"]["adorno"] == "ondas"
-
-
-def test_radio_orbe_respira_alrededor_de_la_base():
-    radios = [cara.radio_orbe("reposo", t / 10) for t in range(40)]
-    assert min(radios) < 60 < max(radios)
-    assert max(radios) <= 60 * 1.04 + 1e-9
-
-
 def test_ojos_parpadean():
     assert not cara.ojos_abiertos(0.05)
     assert cara.ojos_abiertos(1.0)
@@ -59,7 +45,9 @@ def _cara_sin_ventana():
     c = object.__new__(cara.Cara)
     c.ocupado = False
     c.entrada = SimpleNamespace(get=lambda: "", delete=lambda *a: None)
-    c.tabs = SimpleNamespace(select=lambda i: None)
+    c._ir_al_chat = lambda: None      # OBSIDIAN: sin pestañas, el chat vive en Inicio
+    c._evento = lambda evento: None    # la máquina de estados del avatar
+    c._anotar = lambda texto: None     # el registro del panel derecho
     c._chat = lambda quien, texto: None
     c.en_fondo = lambda trabajo, al_terminar: al_terminar(trabajo())
     return c
@@ -84,51 +72,6 @@ def test_aviso_de_recordatorio_entra_por_la_cola():
     c.cola.get_nowait()()
     assert avisos == ["llamar al banco"]
     assert cara.texto_aviso("llamar al banco") == "⏰ Recordatorio: llamar al banco"
-
-
-def test_toggle_de_proveedor():
-    # Tres cerebros en ciclo (8 dic: Nemotron entra al selector).
-    env = {}
-    assert cara.proveedor_actual(env) == "ollama"  # mismo defecto que cerebro
-    assert cara.alternar_proveedor(env) == "gemini"
-    assert env["CASPER_LLM"] == "gemini"
-    assert cara.alternar_proveedor(env) == "nemotron"
-    assert env["CASPER_LLM"] == "nemotron"
-    assert cara.alternar_proveedor(env) == "ollama"
-    assert env["CASPER_LLM"] == "ollama"
-
-
-def test_toggle_cambia_el_entorno_que_lee_el_cerebro(monkeypatch):
-    monkeypatch.setenv("CASPER_LLM", "ollama")
-    cara.alternar_proveedor()
-    assert os.environ["CASPER_LLM"] == "gemini"
-
-
-def test_etiquetas_de_proveedor():
-    assert cara.etiqueta_proveedor("gemini") == "Gemini 3.5 Flash-Lite · nube"
-    assert cara.etiqueta_proveedor("ollama") == "Ollama · local, sin clave"
-    assert cara.etiqueta_proveedor("nemotron") == "Nemotron · NVIDIA registra entradas"
-
-
-def test_la_eleccion_de_cerebro_persiste_entre_arranques(tmp_path):
-    ruta = str(tmp_path / "preferencias.json")
-    env = {"CASPER_LLM": "gemini"}
-    cara.guardar_proveedor(cara.alternar_proveedor(env), ruta)
-    nuevo_arranque = {"CASPER_LLM": "ollama"}  # lo que diga el .env
-    assert cara.cargar_proveedor(nuevo_arranque, ruta) == "nemotron"
-    assert nuevo_arranque["CASPER_LLM"] == "nemotron"
-    assert "nvapi" not in open(ruta, encoding="utf-8").read()  # solo el nombre
-
-
-def test_preferencias_rotas_o_ajenas_no_cambian_el_cerebro(tmp_path):
-    env = {"CASPER_LLM": "gemini"}
-    assert cara.cargar_proveedor(env, str(tmp_path / "no-existe.json")) == "gemini"
-    rota = tmp_path / "rota.json"
-    rota.write_text("{no es json", encoding="utf-8")
-    assert cara.cargar_proveedor(env, str(rota)) == "gemini"
-    rara = tmp_path / "rara.json"
-    rara.write_text('{"cerebro": "gpt"}', encoding="utf-8")
-    assert cara.cargar_proveedor(env, str(rara)) == "gemini"
 
 
 def test_busqueda_de_memoria():
@@ -160,44 +103,11 @@ def test_suavizar_acelera_y_frena():
     assert valores == sorted(valores)  # monótona
 
 
-def test_respiracion_de_tres_segundos():
-    assert cara.ESTADOS_ORBE["reposo"]["periodo"] == 3.0
-    assert abs(cara.radio_orbe("reposo", 0.4) - cara.radio_orbe("reposo", 3.4)) < 1e-9
-
-
-def test_transicion_del_orbe_interpola():
-    t = 0.37
-    a, b = cara.radio_orbe("reposo", t), cara.radio_orbe("escuchando", t)
-    assert cara.radio_transicion("reposo", "escuchando", t, 0) == a
-    assert cara.radio_transicion("reposo", "escuchando", t, 1) == b
-    medio = cara.radio_transicion("reposo", "escuchando", t, 0.5)
-    assert min(a, b) <= medio <= max(a, b)
-
-
 def test_parpadeo_con_escala_suave():
     assert cara.apertura_ojos(1.0) == 1.0
     assert cara.apertura_ojos(cara.PARPADEO_DURA / 2) < 1e-9  # cerrados a mitad
     cuarto = cara.apertura_ojos(cara.PARPADEO_DURA / 4)
     assert 0 < cuarto < 1  # a medio cerrar, no de golpe
-
-
-def test_rectangulo_redondeado():
-    import math
-    import pytest
-    pts = cara.puntos_redondeados(10, 20, 110, 60, 8)
-    xs, ys = pts[0::2], pts[1::2]
-    assert len(pts) == 4 * 9 * 2  # 4 esquinas x (8 tramos + 1) puntos
-    assert (min(xs), max(xs), min(ys), max(ys)) == pytest.approx((10, 110, 20, 60))
-    assert pts[:2] == pytest.approx([102, 20])  # la esquina empieza a r del borde
-    # Todos los puntos de la esquina superior derecha están a r de su centro.
-    for x, y in zip(xs[:9], ys[:9]):
-        assert math.hypot(x - 102, y - 28) == pytest.approx(8)
-    # Un radio enorme se recorta a media altura: queda una píldora.
-    pildora = cara.puntos_redondeados(0, 0, 100, 30, 99)
-    assert pildora[:2] == pytest.approx([85, 0])
-    assert pildora[16:18] == pytest.approx([100, 15])  # el lado es medio círculo
-    # Radio negativo = esquinas a 90°, sin romper.
-    assert cara.puntos_redondeados(0, 0, 10, 10, -5)[:2] == pytest.approx([10, 0])
 
 
 def test_burbujas_a_cada_lado():
@@ -219,6 +129,73 @@ def test_burbuja_larga_no_se_sale():
     assert cara.ancho_max_texto(10) == 60  # mínimo legible aunque el chat sea diminuto
 
 
-def test_pildora_de_pestana():
-    assert cara.pildora_pestana(0, 3, 300, 36) == (3, 3, 97, 33)
-    assert cara.pildora_pestana(2, 3, 300, 36) == (203, 3, 297, 33)
+
+
+# --- OBSIDIAN ---
+
+import inspect
+import re
+
+import diseno
+
+
+def test_no_queda_el_boton_cambiar_cerebro():
+    # Casper elige el modelo solo (agente.elegir_cerebro): en la cara no hay
+    # selector, solo un indicador del modelo activo.
+    fuente = inspect.getsource(cara)
+    assert "Cambiar cerebro" not in fuente
+    for viejo in ("toggle_cerebro", "alternar_proveedor", "guardar_proveedor", "cargar_proveedor"):
+        assert not hasattr(cara, viejo) and not hasattr(cara.Cara, viejo)
+    assert "MODELO" in fuente and hasattr(cara.Cara, "_modelo_activo")
+
+
+def test_paleta_y_fuentes_centralizadas():
+    assert diseno.PALETA == {"negro": "#050505", "carbon": "#0C0C0C", "grafito": "#151515",
+                             "metal": "#252525", "acero": "#454545", "plata": "#A6A6A6",
+                             "blanco": "#EEEEEE", "rojo": "#8B0000", "rojo_vivo": "#E32636"}
+    # Ningún color escrito a mano fuera del sistema de diseño.
+    import avatar
+    for modulo in (cara, avatar):
+        assert re.findall(r"#[0-9A-Fa-f]{6}\b", inspect.getsource(modulo)) == [], modulo.__name__
+    assert {r: f[0] for r, f in diseno.FUENTES.items()} == {
+        "titulo": "Space Grotesk", "tecnica": "IBM Plex Mono", "texto": "Inter",
+        "indicador": "Rajdhani SemiBold"}
+    for archivo in diseno.ARCHIVOS_FUENTES:  # descargadas al repo, no a mano en Windows
+        assert os.path.exists(os.path.join(diseno.CARPETA_FUENTES, archivo)), archivo
+
+
+def test_fuente_con_respaldo_del_sistema():
+    assert diseno.fuente("texto", 10, disponibles={"Inter"}) == ("Inter", 10)
+    assert diseno.fuente("texto", 10, disponibles=set()) == ("Segoe UI", 10)
+    assert diseno.fuente("titulo", 14, "bold", set()) == ("Bahnschrift", 14, "bold")
+    assert diseno.titulo_espaciado("Casper") == "C A S P E R"
+
+
+def test_interacciones_en_su_rango():
+    assert 0.15 <= diseno.RAPIDA <= diseno.MEDIA <= diseno.LENTA <= 0.35
+    assert diseno.ARRANQUE > diseno.LENTA and diseno.CAMBIO_FORMA > diseno.LENTA
+
+
+def test_secciones_solo_reales_o_marcadas():
+    reales = {c for c, _, _, existe in cara.SECCIONES if existe}
+    assert reales == {"inicio", "conversaciones", "memoria", "tareas", "sistema", "configuracion"}
+    assert {c for c, _, _, existe in cara.SECCIONES if not existe} == {"proyectos", "automatizaciones"}
+    for clave in reales - {"inicio"}:  # cada una tiene su vista de verdad
+        assert hasattr(cara.Cara, f"_crear_{clave}")
+
+
+def test_memoria_relevante_solo_lo_que_hay():
+    hechos = [(1, "Nací en 2007"), (2, "Estudio en la Javeriana"), (3, "Mi examen de física es el lunes")]
+    assert cara.memoria_relevante(hechos, "cuándo es el examen de FÍSICA") == [
+        "Mi examen de física es el lunes"]
+    assert cara.memoria_relevante(hechos, "que es la vida") == []
+
+
+def test_flota_sin_rebotar():
+    valores = [cara.flotacion(t / 10) for t in range(100)]
+    assert max(valores) <= 3 and min(valores) >= -3
+
+
+def test_voces_configurables_con_una_local():
+    assert cara.VOCES[0][1] == "es-ES-AlvaroNeural"
+    assert any(v is None for _, v in cara.VOCES)  # la opción que no sale del equipo
