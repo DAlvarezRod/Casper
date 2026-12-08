@@ -18,6 +18,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 import pytest
 
+import agente
+import avatar
 import cerebro
 import investigacion
 import main
@@ -65,6 +67,9 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setattr(ojos, "capturar_camara", _sin_ojos)
     monkeypatch.setattr(ojos, "CARPETA_CAPTURAS", str(tmp_path / "capturas"))
     monkeypatch.setitem(ojos.turno, "mensaje", "")
+    # Estado global de un turno a otro: el modelo usado y la forma manual.
+    monkeypatch.setitem(agente.ultimo_turno, "modelos", [])
+    monkeypatch.setitem(avatar.forma_manual, "forma", None)
     # Nunca el volumen real de Windows: cada prueba pone sus altavoces falsos.
     def _sin_altavoces():
         raise OSError("volumen real bloqueado en las pruebas")

@@ -123,11 +123,12 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
     if not _lo_pidio(patron):
         return (f"ERROR: no capturo la {que} porque David no lo pidió en este mensaje. "
                 f"Solo se mira la {que} cuando él lo pide explícitamente.")
-    # Con Nemotron de cerebro se mira igual, con Gemini: la imagen nunca va a NVIDIA.
-    if os.environ.get("CASPER_LLM", "ollama").lower() not in ("gemini", "nemotron"):
+    # Se mira siempre con Gemini, decida el turno el modelo que decida: la
+    # imagen nunca va a NVIDIA. Solo el Ollama forzado en el .env lo impide.
+    if os.environ.get("CASPER_LLM", "").strip().lower() == "ollama":
         # Ollama es solo texto: no hay imagen que mirar, y no se inventa.
         return (f"ERROR: no puedo ver la {que} con el cerebro local (Ollama solo entiende "
-                "texto). Para ver, cambia a Gemini: CASPER_LLM=gemini en el .env.")
+                "texto). Para ver, quita CASPER_LLM=ollama del .env (o pon CASPER_LLM=gemini).")
     if not os.environ.get("GEMINI_API_KEY"):
         return (f"ERROR: no puedo ver la {que}: la visión solo usa Gemini y falta "
                 "GEMINI_API_KEY. Por privacidad la imagen no se envía a otro modelo.")

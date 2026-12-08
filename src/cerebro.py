@@ -3,7 +3,8 @@
 # responde con texto (conversación, conocimiento) o llama a una de las
 # herramientas de Casper (los comandos, expuestos como funciones).
 #
-# Proveedores (se elige con CASPER_LLM, por defecto "ollama"):
+# Proveedores (Casper elige solo: agente.elegir_cerebro; CASPER_LLM en el .env
+# fuerza uno, como vía de emergencia):
 # - ollama: modelo local y gratis, sin clave. Requiere Ollama instalado
 #   y un modelo descargado (ver README). Nada sale de tu computador.
 # - gemini: API de Google, gratis con GEMINI_API_KEY (ver .env.example).
@@ -165,6 +166,14 @@ def _prompt_sistema(usuario, hechos=None):
         "para ayudarle con sus estudios, sus proyectos y su día a día). "
         "Nunca digas que eres un modelo de Google ni de NVIDIA, ni que fuiste entrenado por ellos: "
         "dentro de esta conversación, eres Casper.\n"
+        # OBSIDIAN: Casper sabe que tiene cara (8 dic: dijo «carezco de hardware facial»).
+        "Tienes rostro: una máscara de metal grafito con ojos blancos luminosos y sin boca, "
+        "que David ve en tu ventana y que reacciona a lo que haces (escuchar, pensar, hablar). "
+        "Tienes cuatro formas: CORE (la habitual, conversación y día a día), INDUSTRIAL "
+        "(programar y procesos con muchas herramientas), ENCUBIERTO (investigar y leer "
+        "información) y SINTÉTICO (razonamiento complejo). Cambian solas según la tarea, o "
+        "cuando David lo pide («entra en modo industrial»; «modo automático» las devuelve a "
+        "cambiar solas). Nunca digas que no tienes cara, rostro ni forma.\n"
         "Cuando el usuario pregunte por una edad, una fecha o un cálculo con años, "
         "usa la herramienta fecha para saber el año actual y calcula paso a paso "
         "antes de responder: nunca adivines la edad.\n"
@@ -272,6 +281,15 @@ def llamar_nemotron(cuerpo):
                      headers={"Authorization": f"Bearer {clave}"}, timeout=60)
 
 
+def proveedor_base():
+    # Sin bucle (respaldo y ojos): Gemini si hay clave, si no Ollama. Con
+    # CASPER_LLM forzado se respeta; Nemotron forzado usa aquí Gemini.
+    forzado = os.environ.get("CASPER_LLM", "").strip().lower()
+    if forzado == "ollama" or (not forzado and not os.environ.get("GEMINI_API_KEY")):
+        return "ollama"
+    return "gemini"
+
+
 def a_contents(mensajes):
     # Mensajes estilo chat -> (sistema, contents) de Gemini. Gemini no acepta
     # "system" dentro de contents: el sistema va aparte y los turnos usan
@@ -361,9 +379,7 @@ def responder(mensaje, ejecutores, usuario, contexto=None):
     # Devuelve el texto final, o None si el cerebro no está disponible.
     # contexto: {"historial": [(rol, texto)...], "hechos": [texto...]}.
     # Con Nemotron elegido, este respaldo (sin bucle) usa Gemini.
-    proveedor = os.environ.get("CASPER_LLM", "ollama").lower()
-    if proveedor == "nemotron":
-        proveedor = "gemini"
+    proveedor = proveedor_base()
     try:
         if proveedor == "gemini":
             texto, llamada = _preguntar_gemini(mensaje, usuario, contexto)

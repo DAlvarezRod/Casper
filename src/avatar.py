@@ -13,6 +13,7 @@
 # "mirada fija". Todo lo que decide algo es puro y está en tests/test_avatar.py.
 import math
 import os
+import re
 
 FORMAS = ("core", "industrial", "encubierto", "sintetico")
 CARPETA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets")
@@ -36,6 +37,34 @@ def forma_para(herramientas, modelos, segundos):
     if len(herramientas) >= MUCHAS_HERRAMIENTAS:
         return "industrial"
     return "core"
+
+
+# --- Forma manual (OBSIDIAN): «entra en modo sintético» cambia la cara ---
+# None = automática (forma_para decide). La pone main.process_message y la
+# leen la cara (para dibujar) y el agente (para que Casper sepa cómo está).
+forma_manual = {"forma": None}
+NOMBRES = {"core": "CORE", "industrial": "INDUSTRIAL", "encubierto": "ENCUBIERTO",
+           "sintetico": "SINTÉTICO"}
+_FORMA = r"(core|industrial|encubierto|sintetico)"
+_PIDE_FORMA = re.compile(r"^(?:casper,? )?(?:(?:entra|pasa|cambia|ponte|activa|usa|vuelve)"
+                         r"(?: a| en| al)? (?:el |la |tu )?)?(?:modo|forma) " + _FORMA + r"\b")
+_PIDE_AUTO = re.compile(r"^(?:casper,? )?(?:(?:vuelve|pasa|ponte|cambia)(?: a| en| al)? )?"
+                        r"(?:el |la )?(?:modo|forma) automatic[oa]\b")
+
+
+def pedir_forma(mensaje):
+    # mensaje normalizado (minúsculas, sin tildes). Devuelve la forma pedida,
+    # "auto" o None si el mensaje no pide cambiar de forma. Pura.
+    m = (mensaje or "").strip()
+    if _PIDE_AUTO.search(m):
+        return "auto"
+    encontrada = _PIDE_FORMA.search(m)
+    return encontrada.group(1) if encontrada else None
+
+
+def forma_visible(automatica):
+    # La manual manda hasta que David pida otra o vuelva a automático.
+    return forma_manual["forma"] or automatica
 
 
 # Brillo de los ojos por estado: (color, base, amplitud, periodo en s).

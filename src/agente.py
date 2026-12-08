@@ -22,6 +22,7 @@ import sys
 import time
 import unicodedata
 
+import avatar
 import cerebro
 
 MAX_PASOS = 5
@@ -155,16 +156,42 @@ def _de_openai(datos):
 
 class _Gemini:
     # La conversación de un turno en el formato nativo de Gemini.
-    def __init__(self, sistema, mensajes, solo_nemotron=False):
+    def __init__(self, sistema, mensajes, preferido=None, sistema_publico=None):
         _, self.contents = cerebro.a_contents(mensajes)
-        # Cerebro elegido = Nemotron (CASPER_LLM=nemotron): todos los pasos van
-        # ahí. Si falla una vez, el resto del turno va en Gemini y se dice.
-        self.solo_nemotron = solo_nemotron
-        self.nemotron_caido = False
+        # Nemotron solo ve el turno actual: el historial y los hechos son
+        # memoria de David y no salen hacia NVIDIA (8 dic, cerebro autónomo).
+        self.inicio_turno = len(self.contents) - 1
         self.sistema = {"parts": [{"text": sistema}]}
+        self.sistema_publico = sistema_publico or sistema
+        # preferido: el modelo que elegir_modelo() escogió para el turno
+        # (Nemotron o Pro). Si falla una vez, el resto va en el base y se dice.
+        self.preferido = preferido
+        self.preferido_caido = False
+        self.personal = False  # el turno ya tocó correo, calendario, Drive o cámara
+        self.aviso = None
         self.modelos = []  # qué modelo respondió cada paso (para depurar y probar)
         self.pro_caido = False  # si la escalada (Pro o Nemotron) falla una vez, no se reintenta
         self.gemini_caido = False  # respaldo activo: el resto del turno va en Nemotron
+
+    @property
+    def nemotron_caido(self):
+        return self.preferido_caido and self.preferido == cerebro.modelo_nemotron()
+
+    def _modelo(self, pasos, base):
+        nemo = cerebro.modelo_nemotron()
+        if self.gemini_caido:
+            modelo = nemo
+        elif self.preferido and not self.preferido_caido:
+            modelo = self.preferido
+        else:
+            modelo = base if self.pro_caido else modelo_para(pasos)
+        if self.personal and modelo == nemo:
+            if self.gemini_caido:
+                # Gemini no está y lo que sigue es personal: no se manda a NVIDIA.
+                raise cerebro.WebError("Gemini no responde y el turno tiene datos personales; "
+                                       "por privacidad no se envían a Nemotron.")
+            modelo = base
+        return modelo
 
     def preguntar(self, pasos, final):
         cuerpo = {"system_instruction": self.sistema, "contents": self.contents,
@@ -175,17 +202,8 @@ class _Gemini:
             cuerpo["toolConfig"] = {"functionCallingConfig": {"mode": "NONE"}}
             self.contents[-1]["parts"].append({"text": AVISO_PRESUPUESTO})
         base = modelo_para(0)
-        modelo = base if self.pro_caido else modelo_para(pasos)
-        if self.gemini_caido or (self.solo_nemotron and not self.nemotron_caido):
-            modelo = cerebro.modelo_nemotron()
-        if self.solo_nemotron and not self.nemotron_caido and not self.gemini_caido:
-            try:
-                datos = self._llamar(cuerpo, modelo, final)
-            except cerebro.WebError as e:
-                _debug(f"{modelo} falló ({str(e)[:60]}...); el turno sigue en {base}")
-                self.nemotron_caido = True
-                datos, modelo = self._base(cuerpo, base, final)
-        elif modelo == base:
+        modelo = self._modelo(pasos, base)
+        if modelo == base:
             datos, modelo = self._base(cuerpo, base, final)
         else:
             try:
@@ -193,9 +211,15 @@ class _Gemini:
             except cerebro.WebError as e:
                 if self.gemini_caido:
                     raise  # Gemini ya cayó y Nemotron también: no queda nada
-                # La escalada falló (Pro sin cuota, Nemotron caído...): el turno sigue en el base.
                 _debug(f"{modelo} falló ({str(e)[:60]}...); sigo con {base}")
-                self.pro_caido = True
+                if self.preferido == modelo and not self.preferido_caido:
+                    self.preferido_caido = True
+                    self.aviso = (AVISO_NEMOTRON_CAIDO if modelo == cerebro.modelo_nemotron()
+                                  else f"({nombre_modelo(modelo)} no respondió; esta vez "
+                                       f"contesté con {nombre_modelo(base)}.)\n")
+                else:
+                    # La escalada falló (Pro sin cuota, Nemotron caído...): sigue en el base.
+                    self.pro_caido = True
                 datos, modelo = self._base(cuerpo, base, final)
         self.modelos.append(modelo)
         candidatos = datos.get("candidates") or []
@@ -214,7 +238,7 @@ class _Gemini:
     def _llamar(self, cuerpo, modelo, final):
         if modelo != cerebro.modelo_nemotron():
             return cerebro.llamar_gemini(cuerpo, modelo)
-        pedido = {"messages": _a_openai(self.sistema["parts"][0]["text"], self.contents),
+        pedido = {"messages": _a_openai(self.sistema_publico, self.contents[self.inicio_turno:]),
                   "tools": _HERRAMIENTAS_OLLAMA}  # mismo formato OpenAI que Ollama
         if final:
             pedido["tool_choice"] = "none"
@@ -238,7 +262,8 @@ class _Gemini:
             except cerebro.WebError as e:
                 error = e
         sirve = _gemini_no_sirve_hoy(error) or "HTTP 503" in str(error)
-        if not os.environ.get("NVIDIA_API_KEY") or not sirve or self.nemotron_caido:
+        if (not os.environ.get("NVIDIA_API_KEY") or not sirve or self.nemotron_caido
+                or self.personal):
             raise error
         nemotron = cerebro.modelo_nemotron()
         _debug(f"{base} falló ({str(error)[:60]}...); respaldo en {nemotron}")
@@ -251,6 +276,9 @@ class _Gemini:
 
     def agregar_resultados(self, resultados):
         # Una respuesta por llamada, en el mismo orden en que se pidieron.
+        # Un "ERROR: ..." no trae nada de David; un resultado real, sí.
+        if any(n in PERSONALES and not str(r).startswith("ERROR") for n, r in resultados):
+            self.personal = True
         self.contents.append({"role": "user", "parts": [
             {"functionResponse": {"name": n, "response": {"resultado": r}}}
             for n, r in resultados]})
@@ -337,6 +365,73 @@ def _lo_que_hice(hecho):
     return "No alcancé a terminar, pero esto es lo que hice:\n" + "\n".join(lineas)
 
 
+# --- Cerebro autónomo (8 dic): Casper elige el modelo, sin botón ---
+# Las herramientas cuyo resultado es personal: tras usarlas, el resto del
+# turno no va a Nemotron (NVIDIA registra lo que recibe).
+PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "correo_redactar",
+                        "calendario_eventos", "calendario_buscar", "calendario_crear",
+                        "drive_buscar", "drive_leer", "ver_camara"})
+_PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
+                       r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"
+                       r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto")
+_PROFUNDO = re.compile(r"explica(?:me)? (?:por que|como funciona|en detalle|a fondo)|"
+                       r"analiza|analisis|compara|razona|demuestra|resuelve|deriva|"
+                       r"paso a paso|codigo|programacion|script|funcion|\bclase\b|\bbug\b|"
+                       r"depura|debug|python|javascript|\bjava\b|\bsql\b|algoritmo|complejidad|"
+                       r"sintetiza|investiga a fondo|ensayo|estrategia|disena|arquitectura")
+MENSAJE_LARGO = 300  # caracteres: una petición así de larga ya es un encargo serio
+
+
+def elegir_cerebro(mensaje, env=None):
+    # Devuelve (proveedor, preferido): proveedor "gemini" u "ollama";
+    # preferido = modelo con el que arranca el turno (None = Flash-Lite con
+    # la escalada de siempre). Pura y testeable, como avatar.forma_para.
+    env = os.environ if env is None else env
+    forzado = env.get("CASPER_LLM", "").strip().lower()
+    nemotron = env.get("NEMOTRON_MODEL", "nvidia/nemotron-3-ultra-550b-a55b")
+    # Vía de emergencia silenciosa (.env, sin interfaz): fuerza un cerebro.
+    if forzado == "ollama":
+        return "ollama", None
+    if forzado == "nemotron":
+        return "gemini", nemotron
+    if forzado == "gemini":
+        return "gemini", None
+    if not env.get("GEMINI_API_KEY"):
+        return "ollama", None  # sin nube: el local
+    plano = _plano(mensaje)
+    if _PERSONAL.search(plano):
+        return "gemini", None  # visión y datos personales: siempre Gemini
+    if _PROFUNDO.search(plano) or len(plano) > MENSAJE_LARGO:
+        if env.get("GEMINI_MODEL_PRO"):
+            return "gemini", env["GEMINI_MODEL_PRO"]
+        if env.get("NVIDIA_API_KEY"):
+            return "gemini", nemotron
+    return "gemini", None
+
+
+def nombre_modelo(modelo):
+    m = (modelo or "").lower()
+    if "nemotron" in m:
+        return "Nemotron (NVIDIA)"
+    if "flash-lite" in m:
+        return "Gemini Flash-Lite"
+    if "pro" in m and "gemini" in m:
+        return "Gemini Pro"
+    if "gemini" in m:
+        return "Gemini"
+    return f"Ollama ({modelo})" if modelo else "Ollama"
+
+
+# Lo que usó el último turno: la barra superior de la cara lo muestra y el
+# siguiente turno lo sabe (si David pregunta qué modelo usó, lo dice).
+ultimo_turno = {"modelos": []}
+
+
+def _es_sin_red(error):
+    texto = str(error)
+    return isinstance(error, cerebro.WebError) and "HTTP" not in texto and "JSON" not in texto
+
+
 def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     # mensaje: ya normalizado. ejecutores: nombre -> función (main.EJECUTORES_LLM).
     # contexto: {"historial": [(rol, texto)...], "hechos": [texto...]}.
@@ -344,17 +439,40 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     # Si el modelo no está disponible ANTES de hacer nada, la excepción sube:
     # main.process_message la atrapa y responde el despachador.
     contexto = contexto or {}
-    # El prompt del sistema se arma una sola vez por turno.
-    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or []) + REGLAS_AGENTE
+    proveedor, preferido = elegir_cerebro(mensaje)
+    anterior = [nombre_modelo(m) for m in ultimo_turno["modelos"]]
+    inicial = cerebro.modelo_ollama() if proveedor == "ollama" else (preferido or modelo_para(0))
+    nota = (f"\nModelo: este turno lo empiezas con {nombre_modelo(inicial)}"
+            + (f"; el anterior usó {', '.join(dict.fromkeys(anterior))}" if anterior else "")
+            + ". Si David pregunta qué modelo usaste, dilo tal cual."
+            + (f" Ahora estás en forma {avatar.NOMBRES[avatar.forma_manual['forma']]} porque "
+               "David la pidió." if avatar.forma_manual["forma"] else
+               " Tu forma ahora cambia sola según la tarea."))
+    # El prompt del sistema se arma una sola vez por turno. El público (sin
+    # hechos de la memoria) es el único que puede ver Nemotron.
+    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or []) + REGLAS_AGENTE + nota
+    publico = cerebro._prompt_sistema(usuario, []) + REGLAS_AGENTE + nota
     mensajes = cerebro._mensajes(mensaje, usuario, contexto)
-    proveedor = os.environ.get("CASPER_LLM", "ollama").lower()
-    if proveedor in ("gemini", "nemotron"):
-        conv = _Gemini(sistema, mensajes, solo_nemotron=proveedor == "nemotron")
-    else:
+    if proveedor == "ollama":
         conv = _Ollama(sistema, mensajes)
-    texto = _turno(conv, ejecutores, max_pasos)
-    if texto and getattr(conv, "nemotron_caido", False):
-        texto = AVISO_NEMOTRON_CAIDO + texto
+        texto = _turno(conv, ejecutores, max_pasos)
+    else:
+        conv = _Gemini(sistema, mensajes, preferido, publico)
+        try:
+            texto = _turno(conv, ejecutores, max_pasos)
+        except Exception as e:
+            # Sin red en modo automático: el cerebro local, si está.
+            if os.environ.get("CASPER_LLM") or not _es_sin_red(e):
+                raise
+            _debug(f"sin red ({str(e)[:60]}); pruebo Ollama")
+            try:
+                conv = _Ollama(sistema, mensajes)
+                texto = _turno(conv, ejecutores, max_pasos)
+            except Exception:
+                raise e
+    ultimo_turno["modelos"] = list(conv.modelos)
+    if texto and getattr(conv, "aviso", None):
+        texto = conv.aviso + texto
     return texto
 
 

@@ -686,3 +686,102 @@ def test_nemotron_elegido_y_gemini_caidos_no_reintenta_nemotron(monkeypatch):
     with pytest.raises(WebError):
         agente.pensar("hola", _ejecutores([]), USUARIO)  # main responde con el despachador
     assert [q for q, *_ in llamadas] == ["nemotron", "gemini"]
+
+
+# --- Cerebro autónomo (OBSIDIAN): Casper elige el modelo, sin botón ---
+
+AUTO = {"GEMINI_API_KEY": "g", "NVIDIA_API_KEY": "n"}
+
+
+@pytest.mark.parametrize("mensaje", [
+    "revisa mi correo", "que tengo en el calendario manana", "lee mi documento de drive",
+    "que ves en la camara", "lee este error de la pantalla", "que sabes de mi",
+    # Aunque además sea "duro": lo personal gana y se queda en Gemini.
+    "analiza a fondo mis correos de esta semana y compara los temas"])
+def test_vision_y_datos_personales_nunca_van_a_nemotron(mensaje):
+    assert agente.elegir_cerebro(mensaje, AUTO) == ("gemini", None)
+
+
+@pytest.mark.parametrize("mensaje", [
+    "explicame por que el cielo es azul en detalle", "analiza este algoritmo de ordenamiento",
+    "ayudame a depurar este codigo de python", "demuestra que raiz de 2 es irracional",
+    "x" * 400])
+def test_razonamiento_duro_empieza_en_nemotron(mensaje):
+    assert agente.elegir_cerebro(mensaje, AUTO) == ("gemini", NEMO)
+
+
+def test_razonamiento_duro_prefiere_pro_si_esta():
+    env = {**AUTO, "GEMINI_MODEL_PRO": "gemini-pro-x"}
+    assert agente.elegir_cerebro("analiza este algoritmo", env) == ("gemini", "gemini-pro-x")
+
+
+def test_conversacion_diaria_en_flash_lite_y_sin_clave_nvidia_tampoco_escala():
+    assert agente.elegir_cerebro("hola, que hora es", AUTO) == ("gemini", None)
+    assert agente.elegir_cerebro("analiza este algoritmo", {"GEMINI_API_KEY": "g"}) == ("gemini", None)
+
+
+def test_sin_clave_de_gemini_va_a_ollama_y_el_env_fuerza():
+    assert agente.elegir_cerebro("analiza esto", {"NVIDIA_API_KEY": "n"}) == ("ollama", None)
+    assert agente.elegir_cerebro("hola", {**AUTO, "CASPER_LLM": "ollama"}) == ("ollama", None)
+    assert agente.elegir_cerebro("hola", {**AUTO, "CASPER_LLM": "nemotron"}) == ("gemini", NEMO)
+    assert agente.elegir_cerebro("analiza", {**AUTO, "CASPER_LLM": "gemini"}) == ("gemini", None)
+
+
+def _auto(monkeypatch, gemini, nemotron):
+    llamadas = _red(monkeypatch, gemini, nemotron)
+    monkeypatch.delenv("CASPER_LLM")  # modo automático: nada forzado
+    return llamadas
+
+
+def test_pregunta_dura_usa_nemotron_y_lo_recuerda(monkeypatch):
+    llamadas = _auto(monkeypatch, [_texto("no")], [_nemo_texto("Porque la dispersión de Rayleigh...")])
+    r = agente.pensar("explicame por que el cielo es azul en detalle", _ejecutores([]), USUARIO)
+    assert r.startswith("Porque") and [q for q, *_ in llamadas] == ["nemotron"]
+    assert agente.ultimo_turno["modelos"] == [NEMO]
+    # El turno siguiente sabe qué modelo usó el anterior.
+    _auto(monkeypatch, [_texto("Usé Nemotron.")], [])
+    llamadas = _auto(monkeypatch, [_texto("Usé Nemotron.")], [])
+    agente.pensar("que modelo usaste", _ejecutores([]), USUARIO)
+    sistema = llamadas[0][2]["system_instruction"]["parts"][0]["text"]
+    assert "el anterior usó Nemotron (NVIDIA)" in sistema
+
+
+def test_nemotron_no_recibe_memoria_ni_historial(monkeypatch):
+    llamadas = _auto(monkeypatch, [_texto("no")], [_nemo_texto("ok")])
+    contexto = {"historial": [("usuario", "mi clave del banco es 1234"), ("casper", "anotado")],
+                "hechos": ["David vive en la calle 45"]}
+    agente.pensar("analiza este algoritmo", _ejecutores([]), USUARIO, contexto)
+    enviado = json.dumps(llamadas[0][2], ensure_ascii=False)
+    assert "1234" not in enviado and "calle 45" not in enviado
+    assert [m["role"] for m in llamadas[0][2]["messages"]] == ["system", "user"]
+
+
+def test_tras_leer_el_correo_el_turno_no_vuelve_a_nemotron(monkeypatch):
+    # Turno duro (arranca en Nemotron) que acaba leyendo el correo: lo que
+    # sigue va a Gemini, porque el resultado del correo no sale hacia NVIDIA.
+    llamadas = _auto(monkeypatch, [_texto("Resumen de tu correo.")],
+                     [_nemo_llamada("correo_leer", {})])
+    registro = []
+    ejecutores = _ejecutores(registro, correo_leer=lambda: "De: Banco. Tu saldo es 99")
+    r = agente.pensar("analiza a fondo el ultimo mensaje", ejecutores, USUARIO)
+    assert r == "Resumen de tu correo." and registro == [("correo_leer", {})]
+    assert [q for q, *_ in llamadas] == ["nemotron", "gemini"]
+    assert not any("saldo" in json.dumps(c) for q, _, c, _ in llamadas if q == "nemotron")
+
+
+def test_gemini_caido_con_datos_personales_no_se_manda_a_nvidia(monkeypatch):
+    llamadas = _red(monkeypatch, [_llamada("correo_leer"), SIN_RED], [_nemo_texto("no debería")])
+    registro = []
+    r = agente.pensar("lee mi correo", _ejecutores(registro, correo_leer=lambda: "saldo 99"), USUARIO)
+    assert r.startswith("No alcancé a terminar") and "saldo 99" in r  # se dice lo hecho, en local
+    assert not any(q == "nemotron" for q, *_ in llamadas)
+
+
+def test_sin_red_en_automatico_responde_ollama(monkeypatch):
+    def _post(url, cuerpo, headers=None, timeout=None):
+        if "11434" in url:
+            return {"message": {"content": "Hola desde Ollama."}}
+        raise WebError("No hay conexión a internet o el servicio no responde.")
+    monkeypatch.setattr(cerebro, "post_json", _post)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    assert agente.pensar("hola", _ejecutores([]), USUARIO) == "Hola desde Ollama."

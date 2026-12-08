@@ -32,6 +32,7 @@ from voz import escuchar, hablar
 from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
+import avatar
 import ojos
 import conectores
 import investigacion
@@ -1197,13 +1198,25 @@ MARCA_MIRADA = "⟨mirada⟩"
 ultimo_gesto = {"mirada": False}
 
 
+def _cambiar_forma(forma):
+    # «entra en modo sintético»: cambia la cara de verdad (avatar.forma_manual,
+    # que la cara lee en cada cuadro), sin pasar por el modelo.
+    if forma == "auto":
+        avatar.forma_manual["forma"] = None
+        return "Forma automática. Vuelvo a cambiar según lo que estemos haciendo."
+    avatar.forma_manual["forma"] = forma
+    return (f"Forma {avatar.NOMBRES[forma]}. Me quedo así hasta que pidas otra "
+            "o digas «modo automático».")
+
+
 def process_message(message):
     # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
     # El permiso dura lo que dura el turno: fuera de él (temporizadores,
     # recordatorios) no hay mensaje y nunca se captura.
     ojos.turno["mensaje"] = message
     try:
-        respuesta = _procesar(message)
+        forma = avatar.pedir_forma(message)
+        respuesta = _cambiar_forma(forma) if forma else _procesar(message)
     finally:
         ojos.turno["mensaje"] = ""
     ultimo_gesto["mirada"] = isinstance(respuesta, str) and MARCA_MIRADA in respuesta

@@ -80,3 +80,35 @@ def test_marca_de_mirada_no_se_muestra(monkeypatch):
     assert r.startswith("David...") and "⟨" not in r and main.ultimo_gesto["mirada"]
     monkeypatch.setattr(main, "_procesar", lambda m: "Son las 10:00.")
     assert main.process_message("hora") == "Son las 10:00." and not main.ultimo_gesto["mirada"]
+
+
+# --- Forma manual (OBSIDIAN) ---
+
+@pytest.mark.parametrize("mensaje, forma", [
+    ("entra en modo sintetico", "sintetico"), ("modo industrial", "industrial"),
+    ("casper, ponte en modo encubierto", "encubierto"), ("vuelve al modo core", "core"),
+    ("cambia a forma industrial", "industrial"),
+    ("modo automatico", "auto"), ("vuelve a modo automatico", "auto"),
+    ("que es el modo avion", None), ("explicame el modo industrial de produccion", None),
+    ("hola", None)])
+def test_pedir_forma(mensaje, forma):
+    assert avatar.pedir_forma(mensaje) == forma
+
+
+def test_entra_en_modo_sintetico_cambia_la_cara_de_verdad(monkeypatch):
+    monkeypatch.setattr(main, "_procesar", lambda m: pytest.fail("no debe ir al modelo"))
+    r = main.process_message("entra en modo sintetico")
+    assert avatar.forma_manual["forma"] == "sintetico" and "SINTÉTICO" in r
+    assert avatar.forma_visible("core") == "sintetico"  # manda sobre la automática
+    main.process_message("modo industrial")
+    assert avatar.forma_visible("encubierto") == "industrial"
+    main.process_message("modo automatico")
+    assert avatar.forma_manual["forma"] is None and avatar.forma_visible("encubierto") == "encubierto"
+
+
+def test_el_prompt_sabe_que_tiene_cara_y_formas():
+    import cerebro
+    prompt = cerebro._prompt_sistema({"nombre": "David Prueba"})
+    assert "Tienes rostro" in prompt and "Nunca digas que no tienes cara" in prompt
+    for nombre in ("CORE", "INDUSTRIAL", "ENCUBIERTO", "SINTÉTICO"):
+        assert nombre in prompt
