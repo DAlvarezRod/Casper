@@ -282,6 +282,10 @@ def _gemini_y_nemotron(monkeypatch, gemini_bucle, gemini_vision, nemotron):
     return enviadas
 
 
+def _gemini_dice(texto):
+    return {"candidates": [{"content": {"parts": [{"text": texto}]}}]}
+
+
 def _nemo_pide(nombre):
     return {"choices": [{"message": {"content": None, "tool_calls": [
         {"id": "a", "type": "function", "function": {"name": nombre, "arguments": "{}"}}]}}]}
@@ -304,17 +308,19 @@ def test_nemotron_en_escalada_pide_la_pantalla_y_solo_recibe_texto(monkeypatch):
     _capturas(monkeypatch, "capturar_pantalla")
     enviadas = _gemini_y_nemotron(
         monkeypatch,
-        gemini_bucle=[_llamada_gemini("hora"), _llamada_gemini("fecha")],  # 2 pasos: escala
+        gemini_bucle=[_llamada_gemini("hora"), _llamada_gemini("fecha"),  # 2 pasos: escala
+                      _gemini_dice("Tu pantalla muestra un error en rojo.")],
         gemini_vision={"candidates": [{"content": {"parts": [{"text": "Veo un error en rojo."}]}}]},
-        nemotron=[_nemo_pide("ver_pantalla"), _nemo_dice("Tu pantalla muestra un error en rojo.")])
+        nemotron=[_nemo_pide("ver_pantalla")])
     assert main.process_message("mira mi pantalla y dime la hora y la fecha") == \
         "Tu pantalla muestra un error en rojo."
     imagenes = _jpeg_de(enviadas)
     assert len(imagenes) == 1  # la imagen salió una vez...
     assert [d for d, c in enviadas if "inline_data" in c] == ["gemini"]  # ...y solo a Gemini
     a_nvidia = [c for d, c in enviadas if d == "nvidia"]
-    assert len(a_nvidia) == 2 and not any("inline_data" in c or "image/jpeg" in c for c in a_nvidia)
-    assert "Veo un error en rojo." in a_nvidia[-1]  # Nemotron recibe la descripción en texto
+    assert len(a_nvidia) == 1 and not any("inline_data" in c or "image/jpeg" in c for c in a_nvidia)
+    # La pantalla es personal: tras capturarla, el turno sigue en Gemini.
+    assert not any("Veo un error en rojo." in c for c in a_nvidia)
 
 
 def test_en_respaldo_sin_gemini_la_imagen_no_va_a_nvidia(monkeypatch):
@@ -462,15 +468,16 @@ def test_frases_que_no_afirman_mirar_se_dejan_igual():
 def test_con_nemotron_de_cerebro_la_vision_sigue_en_gemini(monkeypatch):
     _capturas(monkeypatch, "capturar_pantalla")
     enviadas = _gemini_y_nemotron(
-        monkeypatch, gemini_bucle=[_llamada_gemini("hora")],
+        monkeypatch, gemini_bucle=[_gemini_dice("Tu pantalla muestra un error en rojo.")],
         gemini_vision={"candidates": [{"content": {"parts": [{"text": "Veo un error en rojo."}]}}]},
-        nemotron=[_nemo_pide("ver_pantalla"), _nemo_dice("Tu pantalla muestra un error en rojo.")])
+        nemotron=[_nemo_pide("ver_pantalla")])
     monkeypatch.setenv("CASPER_LLM", "nemotron")
     assert main.process_message("mira mi pantalla") == "Tu pantalla muestra un error en rojo."
     assert {d for d, c in enviadas if "inline_data" in c} == {"gemini"}  # imagen: solo Gemini
     a_nvidia = [c for d, c in enviadas if d == "nvidia"]
-    assert len(a_nvidia) == 2 and not any("image/jpeg" in c for c in a_nvidia)
-    assert [d for d, c in enviadas if "inline_data" not in c] == ["nvidia", "nvidia"]  # bucle: todo Nemotron
+    assert len(a_nvidia) == 1 and not any("image/jpeg" in c for c in a_nvidia)
+    # Nemotron pide la captura; lo que sigue (ya con la pantalla) va a Gemini.
+    assert [d for d, c in enviadas if "inline_data" not in c] == ["nvidia", "gemini"]
 
 
 # --- OBSIDIAN: indicadores de privacidad con forma de detenerlos ---

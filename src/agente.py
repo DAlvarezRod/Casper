@@ -167,7 +167,7 @@ class _Gemini:
         # (Nemotron o Pro). Si falla una vez, el resto va en el base y se dice.
         self.preferido = preferido
         self.preferido_caido = False
-        self.personal = False  # el turno ya tocó correo, calendario, Drive o cámara
+        self.personal = False  # el turno ya tocó correo, calendario, Drive, cámara o pantalla
         self.aviso = None
         self.modelos = []  # qué modelo respondió cada paso (para depurar y probar)
         self.pro_caido = False  # si la escalada (Pro o Nemotron) falla una vez, no se reintenta
@@ -370,7 +370,7 @@ def _lo_que_hice(hecho):
 # turno no va a Nemotron (NVIDIA registra lo que recibe).
 PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "correo_redactar",
                         "calendario_eventos", "calendario_buscar", "calendario_crear",
-                        "drive_buscar", "drive_leer", "ver_camara"})
+                        "drive_buscar", "drive_leer", "ver_camara", "ver_pantalla"})
 _PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
                        r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"
                        r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto")

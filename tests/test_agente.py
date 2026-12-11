@@ -769,6 +769,19 @@ def test_tras_leer_el_correo_el_turno_no_vuelve_a_nemotron(monkeypatch):
     assert not any("saldo" in json.dumps(c) for q, _, c, _ in llamadas if q == "nemotron")
 
 
+def test_tras_ver_la_pantalla_el_turno_no_vuelve_a_nemotron(monkeypatch):
+    # La pantalla puede mostrar cualquier cosa de David: tras capturarla,
+    # el resto del turno va a Gemini y la descripción no sale hacia NVIDIA.
+    llamadas = _auto(monkeypatch, [_texto("Veo tu editor.")],
+                     [_nemo_llamada("ver_pantalla", {})])
+    registro = []
+    ejecutores = _ejecutores(registro, ver_pantalla=lambda: "Ventana: banco, saldo 99")
+    r = agente.pensar("analiza a fondo lo que estoy haciendo", ejecutores, USUARIO)
+    assert r == "Veo tu editor." and registro == [("ver_pantalla", {})]
+    assert [q for q, *_ in llamadas] == ["nemotron", "gemini"]
+    assert not any("saldo" in json.dumps(c) for q, _, c, _ in llamadas if q == "nemotron")
+
+
 def test_gemini_caido_con_datos_personales_no_se_manda_a_nvidia(monkeypatch):
     llamadas = _red(monkeypatch, [_llamada("correo_leer"), SIN_RED], [_nemo_texto("no debería")])
     registro = []
