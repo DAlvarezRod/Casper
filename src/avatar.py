@@ -48,10 +48,13 @@ forma_manual = {"forma": None}
 NOMBRES = {"core": "CORE", "industrial": "INDUSTRIAL", "encubierto": "ENCUBIERTO",
            "sintetico": "SINTÉTICO"}
 _FORMA = r"(core|industrial|encubierto|sintetico)"
-_PIDE_FORMA = re.compile(r"^(?:casper,? )?(?:(?:entra|pasa|cambia|ponte|activa|usa|vuelve)"
-                         r"(?: a| en| al)? (?:el |la |tu )?)?(?:modo|forma) " + _FORMA + r"\b")
-_PIDE_AUTO = re.compile(r"^(?:casper,? )?(?:(?:vuelve|pasa|ponte|cambia)(?: a| en| al)? )?"
-                        r"(?:el |la )?(?:modo|forma) automatic[oa]\b")
+# Con verbo, «modo»/«forma» es opcional («vuelve a core»); sin verbo, obligatorio
+# («modo industrial»), para que «core» suelto o «explicame...» no cambien la cara.
+_VERBO = (r"(?:entra|pasa|cambia|ponte|activa|usa|vuelve|regresa)"
+          r"(?: a| en| al)? (?:el |la |tu )?(?:(?:modo|forma) )?")
+_PIDE_FORMA = re.compile(r"^(?:casper,? )?(?:" + _VERBO + r"|(?:modo|forma) )" + _FORMA + r"\b")
+_PIDE_AUTO = re.compile(r"^(?:casper,? )?(?:" + _VERBO + r"|(?:el |la )?(?:modo|forma) )"
+                        r"automatic[oa]\b")
 
 
 def pedir_forma(mensaje):

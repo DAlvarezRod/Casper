@@ -89,6 +89,13 @@ def test_marca_de_mirada_no_se_muestra(monkeypatch):
     ("casper, ponte en modo encubierto", "encubierto"), ("vuelve al modo core", "core"),
     ("cambia a forma industrial", "industrial"),
     ("modo automatico", "auto"), ("vuelve a modo automatico", "auto"),
+    # En vivo «Vuelve a Core» no cambió la cara: sin «modo» y con verbo de vuelta.
+    ("vuelve a core", "core"), ("regresa a core", "core"), ("regresa al modo encubierto", "encubierto"),
+    ("cambia a sintetico", "sintetico"), ("cambia al modo industrial", "industrial"),
+    ("ponte en modo encubierto", "encubierto"), ("ponte en industrial", "industrial"),
+    ("casper, vuelve a la forma core", "core"), ("pasa a industrial", "industrial"),
+    ("vuelve a automatico", "auto"), ("regresa al modo automatico", "auto"),
+    ("core", None), ("vuelve a casa", None), ("cambia a modo avion", None),
     ("que es el modo avion", None), ("explicame el modo industrial de produccion", None),
     ("hola", None)])
 def test_pedir_forma(mensaje, forma):
@@ -104,6 +111,17 @@ def test_entra_en_modo_sintetico_cambia_la_cara_de_verdad(monkeypatch):
     assert avatar.forma_visible("encubierto") == "industrial"
     main.process_message("modo automatico")
     assert avatar.forma_manual["forma"] is None and avatar.forma_visible("encubierto") == "encubierto"
+
+
+def test_vuelve_a_core_con_mayusculas_y_tildes_cambia_la_cara(monkeypatch):
+    # main pasa el mensaje tal cual llega de la voz o el teclado.
+    monkeypatch.setattr(main, "_procesar", lambda m: pytest.fail("no debe ir al modelo"))
+    main.process_message("Entra en modo Sintético")
+    assert avatar.forma_manual["forma"] == "sintetico"
+    main.process_message("Vuelve a Core.")
+    assert avatar.forma_manual["forma"] == "core"
+    main.process_message("Regresa a automático")
+    assert avatar.forma_manual["forma"] is None
 
 
 def test_el_prompt_sabe_que_tiene_cara_y_formas():

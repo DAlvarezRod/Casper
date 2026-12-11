@@ -1215,7 +1215,7 @@ def process_message(message):
     # recordatorios) no hay mensaje y nunca se captura.
     ojos.turno["mensaje"] = message
     try:
-        forma = avatar.pedir_forma(message)
+        forma = avatar.pedir_forma(strip_accents((message or "").lower()))
         respuesta = _cambiar_forma(forma) if forma else _procesar(message)
     finally:
         ojos.turno["mensaje"] = ""
