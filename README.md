@@ -1,217 +1,164 @@
-# Casper
+<div align="center">
 
-Casper es un asistente personal desarrollado en Python.
+# CASPER
 
-Su objetivo es evolucionar progresivamente hasta convertirse en un asistente capaz de interactuar de forma cercana con el entorno tecnológico de su usario.
+**Intelligence has a face.**
 
-## Casperv1
+A personal AI assistant for Windows that I'm building in public, phase by phase: an agent that plans, acts and checks its own work, remembers what we talked about, sees through the camera and the screen when I ask it to, and shows all of it through a face.
 
-La primera versión de Casper se centra en la interacción mediante chat de texto.
+[![tests](https://github.com/DAlvarezRod/Casper/actions/workflows/tests.yml/badge.svg)](https://github.com/DAlvarezRod/Casper/actions/workflows/tests.yml)
+![platform](https://img.shields.io/badge/platform-Windows-0C0C0C)
+![python](https://img.shields.io/badge/python-3.14-0C0C0C)
+![license](https://img.shields.io/badge/license-MIT-0C0C0C)
 
-### Capacidades
+| CORE | INDUSTRIAL | ENCUBIERTO | SINTÉTICO |
+|:---:|:---:|:---:|:---:|
+| <img src="assets/casper-core.png" width="180" alt="Casper, CORE form"> | <img src="assets/casper-industrial.png" width="180" alt="Casper, INDUSTRIAL form"> | <img src="assets/casper-encubierto.png" width="180" alt="Casper, ENCUBIERTO form"> | <img src="assets/casper-sintetico.png" width="180" alt="Casper, SINTÉTICO form"> |
+| Everyday conversation and help | Programming and multi-tool processes | Research, reading, watching | Hard reasoning |
 
-- Resolución de problemas matemáticos.
-- Ayuda con programación.
-- C y C++.
-- Java.
-- Python.
-- Oracle SQL.
-- Bash.
-- Git.
-- GitHub.
-- Bash en Windows y Linux.
+</div>
 
-### Restricciones actuales
+Casper is the same character in four forms, not four skins: the face changes on its own depending on what it is doing (or when I ask: «entra en modo industrial»). It speaks Spanish — its creator does too — so the commands below are in Spanish; the code comments are in Spanish as well.
 
-Casper v1 no:
+## What it does today
 
-- Manipula archivos del computador.
-- Crea programas automáticamente en el computador.
-- Ejecuta comandos automáticamente.
-- Controla dispositivos externos.
-- Utiliza interacción por voz.
+Everything listed here exists in the code and is covered by tests. Where something is unfinished, it says so.
 
-## Tecnologías
+- **Agent loop.** Every message goes to a plan → act → observe loop (up to 5 steps) over 46 tools. A tool that fails comes back to the model as an error to report, never as an invented result. If no model is reachable, a deterministic command dispatcher answers instead, offline.
+- **Autonomous brain.** There is no model picker: Casper chooses per message.
 
-- Python
-- Git
-- GitHub
+  | The task | Model |
+  |---|---|
+  | Anything personal: vision, email, calendar, Drive, memory | Gemini (Flash-Lite by default) |
+  | Hard reasoning, code, long analysis | Nemotron 3 Ultra (NVIDIA), or Gemini Pro if configured |
+  | Everyday chat and quick facts | Gemini Flash-Lite, escalating if a turn grows into a plan |
+  | No Gemini key, or no internet | Ollama, locally |
 
-## Cómo ejecutar
+- **Memory that learns, visibly.** Facts I ask it to keep («recuerda que…»), preferences it learned (including tone: «créete un poco sabelotodo»), and one *episode* per day — a summary the model writes on the first start of the next day, so «¿qué hablamos ayer?» is answered from a real record, with its date. «¿Qué has aprendido de mí?» lists all of it, numbered; «olvida 3» deletes any item. If there is no episode for a day, Casper says so instead of inventing one.
+- **Live eyes.** «Mírame en vivo» / «mira mi pantalla en vivo» start a session that lasts until «deja de mirar» or a click on the indicator.
+  - *Local perception*, on the CPU: MediaPipe pose, hands and face at ~10 fps, plus frame differencing for motion.
+  - *Understanding* with Gemini, only when I ask a question or an alert I set fires («avísame si…»). No video is uploaded.
+  - *In the chat*: a HUD view with the landmarks drawn on top of the camera, measured at ~28 fps on my webcam.
+  - *A floating avatar* while it watches the screen from behind another app.
+  - One-shot «¿qué hay en mi pantalla?» works too.
+- **Accounts.** Gmail, Google Calendar, Google Drive, Spotify and GitHub. Reading is free; anything that sends, creates or changes something outside the laptop is only *proposed* and waits for a «sí».
+- **Research.** «Investiga…» searches the web (Tavily), reads the pages itself and answers citing URLs and each source's publication date. Without a key it falls back to Wikipedia and says so.
+- **Voice.** It speaks with a neural voice (Microsoft's `es-ES-AlvaroNeural` via `edge-tts`, or the Windows voice offline) and listens until you stop talking (transcription by Google's free speech service).
+- **Personality.** Elegant, precise, a dry sense of humour that never lands on me when things go badly — and an occasional long stare (the face tilts its head) when I do something absurd.
+- **Privacy you can see.** MIC, CAM, PANT and NUBE light up in red only while in use; a click stops or blocks them. One click on NUBE switches to local-only (Ollama + Windows voice).
+- **Everyday tools.** Notes, tasks, reminders, timers, weather, exchange rates, calculator, volume, opening apps and sites, and a morning briefing that Windows Task Scheduler can prepare before I wake up.
 
-```bash
-python -m pip install -r requirements.txt
-python src/main.py
+## Architecture
+
+```mermaid
+flowchart LR
+    U["Message<br/>(text or voice)"] --> P[process_message]
+    P -->|«modo X»| F[Face form]
+    P -->|«mírame en vivo»| V[Live-eyes session]
+    P -->|human-only command| D[Deterministic dispatcher]
+    P --> A["Agent loop<br/>plan → act → observe"]
+    A --> B{Choose brain}
+    B --> G[Gemini]
+    B --> N[Nemotron]
+    B --> O[Ollama]
+    A --> T["Tools<br/>(commands, accounts, eyes, research)"]
+    A -.->|no model reachable| D
 ```
 
-## Fase 4 — Poderes web
-
-Casper consulta APIs reales por internet:
-
-- `clima <ciudad>` — clima actual (Open-Meteo, gratis y sin clave).
-- `dolar` — precio del dólar en pesos (ExchangeRate-API, gratis y sin clave).
-- `convertir <cantidad> <moneda> a <moneda>` — ej. `convertir 100 usd a cop`.
-- `noticias` — titulares de tecnología (Hacker News). Con una clave gratis de
-  [NewsAPI](https://newsapi.org) guardada como variable de entorno
-  `NEWS_API_KEY` (o en un archivo `.env`, ver `.env.example`), muestra
-  titulares generales de Colombia. Las claves nunca van en el código.
-
-## Fase 5 — Voz
-
-Casper habla y escucha (todo opcional: sin micrófono o sin las librerías,
-los comandos avisan en vez de romperse):
-
-- `decir <texto>` — Casper lo dice en voz alta (pyttsx3, offline, voces SAPI).
-- `escuchar` — graba 5 segundos del micrófono, lo transcribe con Google
-  (gratis, sin clave) y procesa lo que dijiste como si lo hubieras escrito.
-- `voz on` / `voz off` — activa o desactiva que Casper hable sus respuestas.
-
-En Windows, si no hay voz en español instalada, Windows la descarga en
-Configuración → Hora e idioma → Voz. El micrófono necesita permiso de la app.
-
-## Fase 6 — Cerebro (LLM)
-
-Cuando ningún comando coincide, Casper le pregunta a un modelo de lenguaje,
-que puede responder con texto o llamar a uno de sus comandos como herramienta.
-Así entiende paráfrasis ("deshazte de la primera nota"), conversación
-("¿cómo estás?") y preguntas de conocimiento ("¿cuál es la fórmula de
-la velocidad?"). Si el cerebro no está disponible, Casper contesta como antes.
-
-**Opción A — Ollama (local, gratis, sin clave, recomendado):**
-
-1. Instala Ollama desde https://ollama.com
-2. Descarga el modelo: `ollama pull qwen2.5:3b`
-3. Listo: sin `GEMINI_API_KEY`, Casper usa Ollama.
-
-**Opción B — Gemini (nube, gratis con clave):**
-
-1. Crea una clave gratis en https://aistudio.google.com/app/apikey
-2. Copia `.env.example` a `.env` y pon tu `GEMINI_API_KEY`: desde
-   OBSIDIAN, Casper elige el modelo solo (ver más abajo).
-
-El modelo por defecto es `gemini-3.5-flash-lite`: los modelos 2.5 se
-retiran el 1 de diciembre de 2026 y sus peticiones se redirigen a Gemini
-3.8 Flash, que cuesta 2-5 veces más. Para el modelo más capaz, pon
-`GEMINI_MODEL=gemini-3.8-flash` en el `.env`.
-
-El modelo NO puede usar: apagar, reiniciar, bloquear, decir, voz, escuchar
-ni salir. Las acciones destructivas y el control de voz los inicia solo
-el humano. Las claves viven en variables de entorno o en `.env`, nunca en
-el código.
-
-**Límites (429):** Casper distingue el límite por minuto del límite por
-diario leyendo el cuerpo del error de Google: si es por minuto, dice que
-esperes un minuto; si es diario, dice que se reinicia a medianoche (hora
-del Pacífico) y sugiere Ollama local para seguir probando. El código HTTP
-solo no basta: dos 429 idénticos pueden significar cosas distintas.
-
-**Segunda pasada:** cuando el modelo llama a una herramienta, Casper
-ejecuta y le devuelve el resultado para que componga la respuesta final
-(la herramienta informa, el modelo razona). Sin esto, "nací en 2007, eso
-significa que tengo cuántos años?" devolvía la fecha cruda porque el
-modelo había llamado a `fecha` para calcular la edad. Si la segunda
-llamada falla, se devuelve el resultado crudo. El prompt también fija la
-identidad: Casper es Casper, creado por David — nunca un modelo de Google.
-
-## OBSIDIAN — Cerebro autónomo, cara y voz
-
-**Cerebro autónomo.** Ya no hay botón «Cambiar cerebro»: Casper elige el
-modelo en cada mensaje (`agente.elegir_cerebro`, una función pura):
-
-| La tarea | Modelo |
+| Module (`src/`) | Responsibility |
 |---|---|
-| Visión (cámara, pantalla) y datos personales (correo, calendario, Drive, memoria) | Gemini, siempre |
-| Razonamiento duro, análisis largo, código, síntesis | Nemotron desde el inicio (o Gemini Pro si `GEMINI_MODEL_PRO` está) |
-| Conversación diaria y datos rápidos | Gemini Flash-Lite (con la escalada de siempre si usa muchas herramientas) |
-| Sin `GEMINI_API_KEY`, o sin red | Ollama local, si está; si no, error honesto |
+| `main.py` | Entry point (CLI), message routing, the deterministic dispatcher and its commands |
+| `agente.py` | Agent loop, brain choice per message, privacy routing between models |
+| `cerebro.py` | System prompt, tool definitions, calls to Gemini / Nemotron / Ollama |
+| `memoria.py` | SQLite memory: facts, history, daily episodes, preferences, live-session log |
+| `ojos.py` / `vivo.py` | One-shot vision / live sessions: capture, MediaPipe perception, sampling, HUD |
+| `investigacion.py` | Web research with dated sources |
+| `conectores/` | Gmail, Calendar, Drive, Spotify, GitHub (and a template for new apps) |
+| `voz.py` | Speaking and listening |
+| `cara.py`, `avatar.py`, `diseno.py` | The desktop face (tkinter + tray), the four forms, the OBSIDIAN design system |
 
-Nemotron (NVIDIA registra lo que recibe) solo ve el mensaje actual: nunca
-el historial ni los hechos de la memoria, y si el turno lee correo,
-calendario, Drive o la cámara, lo que queda del turno no va a NVIDIA. La
-barra superior de la cara muestra el modelo activo, y si preguntas qué
-modelo usó, Casper lo dice.
+**Design rules** — the parts I care most about:
 
-**Vía de emergencia:** `CASPER_LLM=ollama|gemini|nemotron` en el `.env`
-fuerza un cerebro (por si uno se porta mal). Sin interfaz: déjala
-comentada para que Casper elija solo.
+- **Verifiable honesty.** After changing the volume, Casper reads it back and reports the real value. If a reply says «I looked at your camera» but no capture happened in that turn, the sentence is removed. If the free quota runs out mid-session, it says it can't see right now instead of guessing.
+- **Personal data never goes to NVIDIA.** Nemotron only ever receives the current message: no history, facts, episodes or preferences. Once a turn touches email, calendar, Drive, the camera, the screen or a live session, the rest of that turn stays on Gemini. Images only ever go to Gemini.
+- **Writes need a yes.** Sending an email, creating an event or changing a playlist is proposed first and runs only after «sí». Shutting down, restarting and locking are never available to the model at all.
+- **Local by default.** Memory, notes, tokens and captures live on the laptop (and out of git). What leaves the machine are the calls to the models and APIs you configure, the text Casper speaks if you use the neural voice (synthesized by Microsoft), and what you say into the microphone (transcribed by Google's speech service).
 
-**Cara.** `.venv\Scripts\python.exe -m src.cara`. Paleta, tipografías y
-tiempos en `src/diseno.py`; el rostro, sus cuatro formas y su máquina de
-estados en `src/avatar.py`. Las fuentes (Space Grotesk, IBM Plex Mono,
-Inter, Rajdhani; licencia OFL) vienen en `assets/fonts/` y se cargan solo
-para Casper, sin instalarlas en Windows; si faltaran, se usan Bahnschrift,
-Consolas y Segoe UI.
+## Phases
 
-**Voz.** Por defecto, la voz neuronal `es-ES-AlvaroNeural` de Microsoft
-(gratis, vía `edge-tts`), un poco más lenta y grave. Se cambia en la cara:
-Configuración → Voz (Álvaro, Jorge, Gonzalo, Tomás o «solo voz de
-Windows»), o en `preferencias.json` (`voz`, `voz_velocidad`, `voz_tono`,
-`voz_local`). Ojo: con la voz neuronal, el texto que Casper dice viaja a
-Microsoft para sintetizarse (se enciende NUBE). Sin red, habla con la voz
-de Windows. La escucha sigue mientras hablas y cierra tras 1,8 s de
-silencio (tope de 60 s).
+| Phase | | Status |
+|---|---|:---:|
+| 0 | Foundations: text normalization, command registry, test suite | ✅ |
+| 1 | Fuzzy understanding: typos, Spanish weekdays | ✅ |
+| 2 | System control: status, screenshots, apps, volume, lock/shutdown with confirmation | ✅ |
+| 3 | Reminders that survive a restart | ✅ |
+| 4 | Web powers: weather, exchange rates, currency conversion, news | ✅ |
+| 5 | Voice: speaking and listening | ✅ |
+| 6 | LLM brain with tool calling over the command registry | ✅ |
+| 7 | Memory: durable facts and conversation history (SQLite) | ✅ |
+| 8 | Proactivity: morning briefing | ✅ |
+| 9 | The face: desktop tray app | ✅ |
+| 10 | The repo as a product: README, CI, license | 🔄 this one |
+| 11 | Always on | ⏳ |
+| 12 | Agent loop: reasoning before acting | ✅ |
+| 13 | Accounts: Gmail, Calendar, Drive, Spotify, GitHub | ✅ |
+| 14 | Research with cited, dated sources | ✅ |
+| 15 | Eyes: screen and camera through Gemini | ✅ |
+| 16 | Memory that learns: daily episodes and visible preferences | ✅ |
+| 17 | Planned — scope to be announced | ⏳ |
+| 18 | VoiceStudio: voice work beyond today's free neural voice | ⏳ |
+| 19–22 | Planned — scope to be announced | ⏳ |
+| 23 | Live eyes: local perception, HUD view, floating avatar | ✅ |
+| 24 | Planned — scope to be announced | ⏳ |
+| OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 
-## Fase 7 — Memoria
+## Run it
 
-Casper recuerda en dos niveles, ambos en SQLite (`casper.db`, ignorado por Git):
+**Requirements:** Windows 10/11 and Python 3.14 (what CI uses). A webcam and a microphone are optional.
 
-- **Historial:** cada turno de la conversación queda guardado. El cerebro
-  recibe los últimos 8, así que "nací en 2007" sirve para responder
-  "¿cuántos años tengo?" en el turno siguiente. Se poda a 100 turnos.
-- **Hechos:** lo que TÚ le pides que recuerde, y solo eso:
-  `recuerda que nací en 2007`, `recuerda que prefiero respuestas cortas`.
-  El cerebro los ve en cada mensaje, incluso después de reiniciar.
-  `que sabes de mi` los lista, `olvida <n>` borra uno.
-
-Nada se guarda solo: Casper no adivina qué es importante ni extrae datos
-de la conversación sin que se lo pidas. La memoria duradera es una
-decisión del usuario, no un efecto secundario.
-
-## Fase 8 — Proactividad
-
-Casper ya no solo responde cuando le hablan: cada mañana prepara el
-informe solo y te lo muestra cuando lo abres.
-
-- **Informe enriquecido:** `resumen` ahora trae, además de la fecha, las
-  tareas y las notas, el clima de Bogotá, el precio del dólar y los
-  recordatorios pendientes. Sin internet, esas líneas se omiten: un
-  informe incompleto es mejor que ningún informe.
-- **Modo de una sola vez:** `python src/main.py --briefing` genera el
-  informe, lo imprime, lo guarda en `briefing.txt` y sale sin abrir el
-  bucle interactivo. Está hecho para que lo lance el Programador de
-  tareas de Windows cada mañana.
-- **Al abrir Casper:** si existe el informe de hoy, lo muestra una sola
-  vez y lo borra. Un informe de otro día está caducado y se borra sin
-  mostrar.
-
-**Programar el informe (Windows, una sola vez):**
-
-1. Abre el Programador de tareas → Crear tarea básica.
-2. Desencadenador: Diariamente, 6:00 AM.
-3. Acción: Iniciar un programa.
-   - Programa: `C:\Proyectos\Casper\.venv\Scripts\python.exe`
-   - Argumentos: `src\main.py --briefing`
-   - Iniciar en: `C:\Proyectos\Casper`
-4. Listo: cada mañana el informe queda en `briefing.txt` y Casper te lo
-   muestra al abrirlo.
-
-## Fase 13 — Cuentas conectadas
-
-Casper lee tu Gmail, tu Google Calendar, tus archivos de Google Drive y
-tus repos de GitHub, y controla Spotify ("¿qué tengo mañana?", "pon mi
-lista de estudio", "mándale un correo a Sara diciendo que sí").
-
-- Primero solo lectura: enviar un correo, crear un evento o cambiar una
-  lista de Spotify **siempre** te pregunta antes (`si` / `no`).
-- Cada servicio se conecta una vez: `src\main.py --conectar gmail`
-  (pasos en [docs/conectar-cuentas.md](docs/conectar-cuentas.md)).
-- Los tokens viven en `credenciales/`, fuera de git.
-- Añadir otra app: [docs/nueva-app.md](docs/nueva-app.md).
-- WhatsApp no está: no hay API oficial para cuentas personales.
-
-## Cómo correr las pruebas
-
-```bash
-pip install -r requirements.txt
-python -m pytest
+```powershell
+git clone https://github.com/DAlvarezRod/Casper.git
+cd Casper
+py -3.14 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
+copy .env.example .env
 ```
+
+Then put your keys in `.env`. All of them have a free tier, and Casper runs with any subset:
+
+| Key | What it unlocks | Where to get it |
+|---|---|---|
+| `GEMINI_API_KEY` | The main brain and all vision | [Google AI Studio](https://aistudio.google.com/app/apikey) |
+| `NVIDIA_API_KEY` | Nemotron for hard reasoning and as a fallback | [build.nvidia.com](https://build.nvidia.com/) |
+| `TAVILY_API_KEY` | Web research | [app.tavily.com](https://app.tavily.com/) |
+| — | Fully local brain, no key | [Ollama](https://ollama.com) + `ollama pull qwen2.5:3b` |
+
+Read the free-tier terms before you rely on them: on Gemini's free tier Google may use what you send to improve its products, and NVIDIA's trial logs inputs and outputs. That is why personal data is routed the way it is (see *Design rules*). Connecting Gmail, Calendar, Drive, Spotify and GitHub takes one command per service: [docs/conectar-cuentas.md](docs/conectar-cuentas.md).
+
+```powershell
+.venv\Scripts\python src\cara.py            # the face (tray app)
+.venv\Scripts\python src\main.py            # the CLI
+.venv\Scripts\python src\main.py --briefing # write today's briefing and exit
+```
+
+The MediaPipe models (~17 MB) download themselves the first time you start a live camera session.
+
+## Tests
+
+458 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+
+```powershell
+.venv\Scripts\python -m pytest
+```
+
+## Known limits
+
+- Windows only, and Spanish only.
+- Live eyes are verified by tests and by local measurements; the full flow (questions during a session, alerts, stopping by voice) still needs a hands-on session.
+- While the Google app stays in "testing" mode, Google expires its permission every 7 days; reconnecting is one command.
+- Ollama cannot see: without Gemini, vision answers honestly that it isn't available.
+- No WhatsApp: there is no official API for personal accounts.
+
+## License
+
+[MIT](LICENSE) © David Esteban Álvarez Rodriguez

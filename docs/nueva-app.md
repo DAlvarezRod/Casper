@@ -56,6 +56,13 @@ Casper preguntará "¿Seguro que quieres crear en Notion la página «…»?" y
 solo llamará a `self.crear` si David responde `si`. No tienes que
 programar la confirmación: la pone el registro.
 
+**Privacidad (cerebro autónomo):** si una herramienta **lee datos personales**
+(correos, documentos, mensajes, notas de David), añade su nombre a
+`PERSONALES` en `src/agente.py`. Así, cuando el turno la use, lo que queda
+del turno no va a Nemotron (NVIDIA registra lo que recibe). Si el servicio
+se nombra en los mensajes («mis páginas de Notion»), añade la palabra
+también a `_PERSONAL`, para que el turno empiece directamente en Gemini.
+
 ## 4. Regístralo
 
 En `src/conectores/__init__.py`:
@@ -66,7 +73,8 @@ CONECTORES = [Gmail(), Calendario(), Drive(), Spotify(), GitHub(), Notion()]
 ```
 
 Con eso sus herramientas entran a `cerebro.DEFINICIONES_HERRAMIENTAS` y a
-`main.EJECUTORES_LLM`, y el bucle agente las ve como las demás.
+`main.EJECUTORES_LLM`, y el bucle agente las ve como las demás (también
+Nemotron, que recibe las mismas herramientas que Gemini).
 
 ## 5. Pruébalo (sin tocar la API real)
 
@@ -76,6 +84,11 @@ falso y `_http(...)` responde con datos simulados. La prueba
 `test_todos_los_conectores_y_la_plantilla_cumplen_la_interfaz` revisa sola
 el contrato (nombres, descripciones, parámetros, propuesta en las de
 escritura).
+
+Una prueba va a fallar a propósito: `tests/test_agente.py` fija el número
+total de herramientas del bucle (hoy 46) para que ninguna entre sin que
+nadie lo note. Súbelo a mano con las que añadiste y di en el commit cuáles
+son.
 
 ```
 .venv\Scripts\python.exe -m pytest -q

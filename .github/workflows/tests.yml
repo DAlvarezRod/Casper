@@ -1,0 +1,37 @@
+# Fase 10: pytest en cada push y cada pull request.
+#
+# Runner de Windows a propósito: Casper es una app de Windows y sus
+# dependencias lo son (pycaw/Core Audio, pyttsx3/SAPI, la cámara por
+# DirectShow, sounddevice con PortAudio en su wheel de Windows). En Linux
+# habría que simular media docena de cosas; aquí se instala lo mismo que en
+# el portátil de David. Las pruebas ya son herméticas (tests/conftest.py):
+# sin cámara, micrófono, red, APIs reales ni el casper.db real, así que no
+# hace falta ninguna clave ni secreto en el CI.
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Instalar dependencias
+        run: python -m pip install -r requirements.txt
+      - name: Pruebas
+        run: python -m pytest -q

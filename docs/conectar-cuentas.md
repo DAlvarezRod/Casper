@@ -1,4 +1,9 @@
-# Conectar las cuentas de Casper (Fase 13)
+# Conectar las cuentas y claves de Casper
+
+Guía de lo que necesita una clave o un permiso: cuentas (Gmail, Calendar,
+Drive, Spotify, GitHub), búsqueda web, Nemotron, y qué sale de tu equipo
+con los ojos, la memoria y la voz. Todo es opcional: Casper funciona con
+cualquier subconjunto y dice claramente lo que le falta.
 
 Casper puede leer tu correo, tu calendario, tus archivos de Drive, tus
 repos de GitHub y controlar Spotify. Cada servicio se conecta **una sola
@@ -167,21 +172,21 @@ El `.env` está en `.gitignore`: la clave nunca va a git. Si se acaban los
 créditos del mes, la herramienta lo dice (error HTTP 432) hasta que se
 reinicien el día 1.
 
-## 5. Cerebro de respaldo: Nemotron de NVIDIA
+## 5. Nemotron de NVIDIA (cerebro autónomo)
 
-Casper piensa con Gemini Flash-Lite. Nemotron 3 Ultra (NVIDIA, gratis en
-su catálogo de APIs) entra solo en dos casos, y solo si pones la clave:
+Desde OBSIDIAN no hay botón para elegir cerebro: Casper decide en cada
+mensaje (`agente.elegir_cerebro`). Con `NVIDIA_API_KEY`, Nemotron 3 Ultra
+(gratis en el catálogo de NVIDIA) entra en tres casos:
 
+- **Razonamiento duro desde el principio**: análisis, código, «explícame a
+  fondo», mensajes largos. Si `GEMINI_MODEL_PRO` está puesto, manda Pro.
 - **Escalada**: si un turno ya usó 2 herramientas y sigue abierto (un plan
-  de verdad) y `GEMINI_MODEL_PRO` está vacío, los pasos que faltan van a
-  Nemotron. Si `GEMINI_MODEL_PRO` está puesto, manda Pro. Si Nemotron
-  falla, el turno sigue en Flash-Lite.
-- **Respaldo**: si Gemini no responde (sin red, timeout, sin clave) o
-  agotó la cuota del día (429 diario), responde Nemotron en vez del
-  despachador o del "espera hasta medianoche". Solo si Nemotron también
-  falla pasa lo de siempre.
+  de verdad), los pasos que faltan van a Nemotron (o a Pro).
+- **Respaldo**: si Gemini no responde (sin red, timeout, 503) o agotó la
+  cuota del día, responde Nemotron en vez del despachador.
 
-Sin clave no cambia nada.
+Si Nemotron falla, el turno sigue en Gemini y Casper lo dice. Sin clave no
+cambia nada.
 
 Pasos:
 
@@ -194,45 +199,55 @@ Pasos:
    NVIDIA_API_KEY=nvapi-...
    ```
 
-4. Reinicia Casper. Con `CASPER_DEBUG=1` ves en la consola cuándo responde
-   Nemotron.
+4. Reinicia Casper. La barra superior de la cara muestra qué modelo
+   respondió; con `CASPER_DEBUG=1` también lo ves en la consola.
 
 Opcional: `NEMOTRON_MODEL` cambia el modelo (por defecto
 `nvidia/nemotron-3-ultra-550b-a55b`) y `NEMOTRON_THINKING=1` enciende el
-razonamiento (piensa antes de responder: mejor en problemas difíciles, pero
-más lento y con llamadas a herramientas menos predecibles). Viene apagado.
-Límite del plan gratis: unas 40 peticiones por minuto.
+razonamiento (mejor en problemas difíciles, pero más lento y con llamadas a
+herramientas menos predecibles). Viene apagado. Límite del plan gratis:
+unas 40 peticiones por minuto.
 
 **Privacidad, en claro.** Los términos de prueba de NVIDIA registran las
-entradas y salidas de la API y pueden usarlas para mejorar sus modelos.
-Cuando Nemotron responde, lo que le pasa Casper incluye los resultados de
-las herramientas de ese turno: si leyó tu correo o tu calendario, esos
-datos personales pasan por NVIDIA. Por eso Nemotron es escalada y
-respaldo, no el cerebro por defecto. Si no quieres eso, deja
-`NVIDIA_API_KEY` vacío.
+entradas y salidas de la API y pueden usarlas para mejorar sus modelos. Por
+eso Casper le manda lo mínimo:
 
-## 6. Ojos: pantalla y cámara (Fase 15)
+- Nemotron **solo ve el mensaje actual**: nunca el historial, los hechos de
+  la memoria, los episodios ni las preferencias aprendidas.
+- Un mensaje que habla de correo, calendario, Drive, la memoria, la cámara
+  o la pantalla va a Gemini desde el principio.
+- Si a mitad de turno se lee el correo, el calendario o Drive, se mira la
+  cámara o la pantalla, o hay una sesión en vivo abierta, **el resto del
+  turno ya no va a NVIDIA**. Si Gemini no responde en ese momento, Casper
+  te dice que no puede en vez de mandarlo a Nemotron.
+- Las imágenes nunca van a NVIDIA (sección 6).
+
+`CASPER_LLM=ollama|gemini|nemotron` en el `.env` fuerza un cerebro (vía de
+emergencia, sin interfaz). Déjala comentada para que Casper elija solo.
+
+## 6. Ojos: un vistazo a la pantalla o la cámara
 
 Casper puede mirar tu pantalla (`ver_pantalla`) o tomar un fotograma de la
 cámara (`ver_camara`) y responder sobre lo que ve: "qué hay en mi
 pantalla", "lee este error", "qué se ve en la cámara". No hace falta
 ninguna clave nueva: la imagen va a Gemini, con la misma `GEMINI_API_KEY`.
 
-Requisitos: `CASPER_LLM=gemini` (con Ollama no puede ver: el modelo local
-solo entiende texto, y Casper te lo dice en vez de inventar) y, para la
-cámara, `pip install -r requirements.txt` (instala
-`opencv-python-headless`).
+Requisitos: `GEMINI_API_KEY` y que `CASPER_LLM` no fuerce `ollama` (el
+modelo local solo entiende texto, y Casper te lo dice en vez de inventar).
+Para la cámara basta `pip install -r requirements.txt` (MediaPipe trae su
+propio OpenCV).
 
 **Privacidad, en claro.**
 
 - Casper **solo** mira si se lo pides en ese mensaje, con palabras como
   "pantalla", "ventana", "este error", "cámara" o "webcam". Una pregunta
   general no captura nada, aunque el modelo intente usar la herramienta:
-  el código se lo niega.
+  el código se lo niega. La única excepción es una sesión en vivo que tú
+  abriste (sección 7): mientras dure, la sesión es el permiso.
 - Nunca captura por su cuenta: ni en segundo plano, ni en temporizadores,
   ni en recordatorios.
-- La cámara toma **un** fotograma por petición y se apaga enseguida. Nunca
-  vídeo, nunca grabación. No identifica a nadie por su nombre.
+- Fuera de una sesión en vivo, la cámara toma **un** fotograma por petición
+  y se apaga enseguida. Nunca graba. No identifica a nadie por su nombre.
 - Las capturas **no se guardan**: viven en memoria, se envían al modelo y
   se descartan. Solo si pides guardarla ("mira mi pantalla y guarda la
   captura") se escribe un archivo en `capturas/` (fuera de git) y Casper te
@@ -259,3 +274,74 @@ cámara, `pip install -r requirements.txt` (instala
   ese turno, la herramienta mira con Gemini por dentro y a Nemotron solo le
   llega la descripción en texto. Si Gemini no está disponible, Casper te
   dice que no puede ver ahora: no manda la imagen a otro modelo.
+
+## 7. Ojos en vivo (Fase 23)
+
+«Mírame en vivo», «mira mi pantalla en vivo» o «ve lo que estoy viendo»
+(o el botón **VIVO** de la cara) abren una sesión que dura hasta que dices
+«deja de mirar», «apaga la cámara» o haces clic en el indicador CAM / PANT
+de la barra superior. Parar es inmediato y no pregunta nada. Cámara y
+pantalla pueden ir a la vez y cada una se para por separado.
+
+No necesita claves nuevas. Cómo ve:
+
+- **Percepción local, en tu equipo.** La cámara se lee a 30 fps
+  (`CASPER_VIVO_FPS`) y MediaPipe (pose, manos y rostro) corre a ~10 fps en
+  la CPU: sabe si estás, si te mueves, si levantas la mano. La pantalla se
+  lee a 1 fps para notar cambios. Los modelos de MediaPipe (~17 MB) se
+  descargan solos la primera vez, en `modelos/` (fuera de git).
+- **Comprensión con Gemini, solo cuando hace falta.** Va un fotograma a
+  Gemini cuando preguntas («¿qué tengo en la mano?», «¿qué dice ese
+  error?») o cuando salta un aviso que pediste («avísame si entra
+  alguien»). Con un aviso activo, mira solo si la percepción local vio un
+  cambio (como mucho cada 4 s) y una vez de control cada 30 s
+  (`CASPER_VIVO_MUESTREO`). Nunca se sube vídeo.
+- **Lo que ves.** En el chat, la imagen con los landmarks dibujados encima
+  (la vista se oculta con un clic, en el menú VIVO o en Configuración). Con
+  la pantalla en vivo y Casper detrás de otra app, un avatar pequeño queda
+  flotando con PANT y el tiempo de sesión. El panel CONTEXTO muestra qué
+  está viendo, desde cuándo, los fps medidos y lo último que analizó.
+
+Privacidad: los fotogramas van solo a Gemini, nunca a NVIDIA, y un turno con
+sesión abierta es personal entero. Nada se guarda salvo que digas «guarda
+esto» (va a `capturas/` y Casper dice la ruta). Casper anota en `casper.db`
+cuándo empezó y terminó cada sesión, sin contenido: «sesiones en vivo» las
+lista. Si Gemini corta por cuota, Casper lo dice y sigue percibiendo en
+local; no finge ver lo que no ve.
+
+## 8. Memoria (Fase 7 y Fase 16)
+
+Todo vive en `casper.db`, en tu equipo y fuera de git:
+
+- **Hechos**: solo lo que pides con «recuerda que…».
+- **Preferencias aprendidas**: salen del resumen diario y de frases de tono
+  que le dices («créete un poco sabelotodo»). Cuando aprende una, lo dice.
+  Los hechos mandan sobre ellas.
+- **Episodios**: un resumen por día de lo que hablaron, que hace el cerebro
+  en el primer arranque del día siguiente («resume la memoria» lo fuerza).
+- **Historial**: los últimos turnos, para seguir la conversación.
+
+«¿Qué has aprendido de mí?» lista hechos, preferencias y episodios
+recientes, numerados; «olvida <n>» borra cualquiera (olvidar un día borra
+también lo que se habló ese día).
+
+Qué sale de tu equipo: los hechos, las preferencias y los episodios
+relevantes viajan a Gemini como contexto de cada mensaje, y el resumen de
+cada día se hace con Gemini (u Ollama si lo fuerzas). Nada de eso va nunca a
+NVIDIA (sección 5).
+
+## 9. Voz
+
+Casper habla con la voz neuronal `es-ES-AlvaroNeural` de Microsoft (gratis,
+vía `edge-tts`), un poco más lenta y grave. Se cambia en la cara
+(Configuración → Voz: Álvaro, Jorge, Gonzalo, Tomás o «solo voz de
+Windows») o en `preferencias.json`.
+
+- **Lo que dice Casper viaja a Microsoft** para sintetizarse cuando usas una
+  voz neuronal (se enciende NUBE en la barra). La voz de Windows no sale
+  del equipo; sin red, Casper la usa sola.
+- **Lo que dices al micrófono viaja a Google** para transcribirse (servicio
+  gratuito de reconocimiento de voz, sin clave). El indicador MIC se
+  enciende mientras escucha y un clic lo para.
+- Un clic en NUBE pasa a «solo local»: cerebro en Ollama y voz de Windows,
+  hasta que lo vuelvas a pulsar.
