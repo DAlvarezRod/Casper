@@ -145,7 +145,7 @@ The MediaPipe models (~17 MB) download themselves the first time you start a liv
 
 ## Tests
 
-458 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+459 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
 
 ```powershell
 .venv\Scripts\python -m pytest

@@ -53,6 +53,18 @@ try:
 except ImportError:
     winsound = None
 
+
+def _pitar():
+    # El pitido es un extra: sin dispositivo de sonido (o con el audio ocupado)
+    # Beep lanza RuntimeError, y eso no puede tumbar un recordatorio ni un
+    # temporizador. Lo destapó el CI (Fase 10): el runner no tiene altavoces.
+    if winsound is None:
+        return
+    try:
+        winsound.Beep(880, 500)
+    except RuntimeError:
+        pass
+
 # "def" define una funcion: nos ayuda a tener multiples funciones
 # que podemos usar despues en varias partes del codigo.
 # Separacion de Responsabilidades: no se trata de que una funcion
@@ -500,8 +512,7 @@ def cmd_temporizador(minutos):
         return "Uso: temporizador <minutos>. Ejemplo: temporizador 5"
 
     def _avisar():
-        if winsound is not None:
-            winsound.Beep(880, 500)
+        _pitar()
         # Ojo: esto se imprime desde otro hilo, puede mezclarse con el
         # prompt. Es la forma simple; la robusta sería una cola de mensajes.
         print("\nCasper: ¡Tiempo cumplido!")
@@ -903,8 +914,7 @@ def _disparar_recordatorio(rid):
     rec = next((r for r in recs if r["id"] == rid), None)
     if rec is None:
         return  # fue cancelado antes de sonar
-    if winsound is not None:
-        winsound.Beep(880, 500)
+    _pitar()
     print(f"\nCasper: ¡Recordatorio! {rec['texto']}")
     _guardar_json(RECORDATORIOS_PATH, [r for r in recs if r["id"] != rid])
     # Después de guardar: si el hook falla, el recordatorio no vuelve a sonar.
