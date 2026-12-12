@@ -60,6 +60,13 @@ def forma_con_vivo(automatica, hay_sesion):
     return "encubierto" if hay_sesion and automatica == "core" else automatica
 
 
+def ver_flotante(pantalla_en_vivo, ventana_al_frente, mini_abierto):
+    # Ronda 2: el avatar flotante es la presencia visible de Casper mientras
+    # mira la pantalla y David está en otra app. Con la ventana delante no
+    # hace falta, y el MINI ya es esa presencia. Al parar la sesión, fuera.
+    return pantalla_en_vivo and not ventana_al_frente and not mini_abierto
+
+
 def texto_indicador(nombre, en_vivo, transcurrido):
     # «CAM ● 03:12» durante una sesión en vivo: David siempre sabe que mira y desde cuándo.
     return f"{nombre} ● {transcurrido}" if en_vivo else nombre
@@ -441,28 +448,118 @@ class Cara:
         self.root.after(1000, self._tick_lento)
 
     def _pintar_vivo(self):
-        # Fase 23, una vez por segundo: vista previa, indicador del MINI y panel.
+        # Fase 23, una vez por segundo: indicador del MINI y del flotante,
+        # avatar flotante (aparece/desaparece) y panel.
         activas = vivo.activas()
         estado = "  ".join(texto_indicador(vivo.INDICADOR[f], True, vivo.transcurrido(f))
                            for f in activas)
         if self.compacto is not None:
             self.compacto_vivo.config(text=estado)
-        if activas and self.prefs["vista_previa_vivo"]:
-            imagen = vivo.sesiones.get(activas[0])
-            imagen = imagen.fotograma if imagen is not None else None
-            if imagen is not None:
-                from PIL import ImageTk
-                mini = imagen.copy()
-                mini.thumbnail((220, 124))
-                self._foto_vivo = ImageTk.PhotoImage(mini)  # referencia viva: si no, tk la borra
-                self.vista_vivo.config(image=self._foto_vivo)
-                if not self.vista_vivo.winfo_ismapped():
-                    self.vista_vivo.pack(pady=(0, 10), after=self.lbl_estado)
-        elif self.vista_vivo.winfo_ismapped():
-            self.vista_vivo.pack_forget()
+        if ver_flotante(vivo.activa("pantalla"), self._al_frente(), self.compacto is not None):
+            self.abrir_flotante()
+            self.flotante_vivo.config(text=texto_indicador(
+                "PANT", True, vivo.transcurrido("pantalla")))
+        else:
+            self.cerrar_flotante()
         if activas or self._habia_vivo:
             self._pintar_panel()
         self._habia_vivo = bool(activas)
+
+    def _pintar_vista_vivo(self):
+        # Ronda 2, en cada cuadro de la cara: la vista en vivo ocupa la mayor
+        # parte de la sección de chat (el rostro y la barra siguen arriba; el
+        # chat se reduce debajo). Solo se redibuja con un fotograma nuevo.
+        contenido = vivo.contenido_vista(self.prefs["vista_vivo"])
+        if contenido is None:
+            if self.vista_vivo.winfo_ismapped():
+                self.vista_vivo.pack_forget()  # al parar, el chat vuelve a su sitio
+                self._vista_imagen = None
+            return
+        fuente, imagen, marcas = contenido
+        if not self.vista_vivo.winfo_ismapped():
+            self._ir_al_chat()
+            self.vista_vivo.pack(fill="x", padx=12, pady=(0, 6), before=self.lienzo_chat)
+        if imagen is self._vista_imagen:
+            return
+        from PIL import ImageTk
+        ancho = max(160, self.centro.winfo_width() - 24)
+        alto = max(120, int(self.vistas["inicio"].winfo_height() * 0.55))
+        self._vista_imagen = imagen
+        self._foto_vivo = ImageTk.PhotoImage(vivo.dibujar_hud(fuente, imagen, marcas, (ancho, alto)))
+        self.vista_vivo.config(image=self._foto_vivo)  # referencia viva: si no, tk la borra
+
+    def alternar_vista_vivo(self):
+        self.prefs = preferencias.guardar(vista_vivo=not self.prefs["vista_vivo"])
+        self.var_previa.set(self.prefs["vista_vivo"])
+
+    # -- avatar flotante en sesión de pantalla (reutiliza el rostro del MINI) --
+    def _al_frente(self):
+        # ¿La ventana principal es la que David tiene delante?
+        if self.root.state() != "normal":
+            return False
+        try:
+            import ctypes
+            u = ctypes.windll.user32
+            return u.GetForegroundWindow() == u.GetParent(self.root.winfo_id())
+        except Exception:
+            return True  # sin forma de saberlo, no se superpone nada
+
+    def abrir_flotante(self):
+        if self.flotante is not None:
+            return
+        clave = d.TRANSPARENTE  # Windows lo vuelve transparente (si tkinter lo permite)
+        top = self.flotante = tk.Toplevel(self.root, bg=clave)
+        top.overrideredirect(True)
+        top.attributes("-topmost", True)
+        try:
+            top.attributes("-transparentcolor", clave)
+        except tk.TclError:
+            top.config(bg=d.NEGRO, highlightthickness=1, highlightbackground=d.METAL)
+            clave = d.NEGRO  # sin transparencia: ventana pequeña OBSIDIAN
+        top.geometry(f"130x150+{self.root.winfo_screenwidth() - 170}"
+                     f"+{self.root.winfo_screenheight() - 240}")
+        self.flotante_lienzo = tk.Canvas(top, bg=clave, highlightthickness=0, height=118,
+                                         cursor="hand2")
+        self.flotante_lienzo.pack(fill="x")
+        self.flotante_vivo = tk.Label(top, bg=clave, fg=d.ROJO_VIVO, font=self.F("indicador", 10))
+        self.flotante_vivo.pack()
+        top.update_idletasks()
+        try:
+            # No robar el foco: David sigue escribiendo en su app.
+            import ctypes
+            u, hwnd = ctypes.windll.user32, ctypes.windll.user32.GetParent(top.winfo_id())
+            u.SetWindowLongW(hwnd, -20, u.GetWindowLongW(hwnd, -20) | 0x08000000 | 0x80)
+        except Exception:
+            pass
+        arrastre = {}
+
+        def agarrar(e):
+            arrastre.update(dx=e.x_root - top.winfo_x(), dy=e.y_root - top.winfo_y(),
+                            x=e.x_root, y=e.y_root)
+
+        def mover(e):
+            top.geometry(f"+{e.x_root - arrastre['dx']}+{e.y_root - arrastre['dy']}")
+
+        def soltar(e):
+            if abs(e.x_root - arrastre["x"]) + abs(e.y_root - arrastre["y"]) < 5:
+                self._menu_flotante(e)  # un clic (no un arrastre)
+        self.flotante_lienzo.bind("<ButtonPress-1>", agarrar)
+        self.flotante_lienzo.bind("<B1-Motion>", mover)
+        self.flotante_lienzo.bind("<ButtonRelease-1>", soltar)
+
+    def _menu_flotante(self, evento):
+        menu = tk.Menu(self.root, tearoff=0, bg=d.GRAFITO, fg=d.BLANCO, activebackground=d.METAL,
+                       activeforeground=d.BLANCO, font=self.F("indicador", 11), bd=0)
+        menu.add_command(label="ABRIR CASPER", command=self.mostrar)
+        menu.add_command(label="DEJAR DE MIRAR LA PANTALLA",
+                         command=lambda: self._chat("casper", vivo.parar(["pantalla"])))
+        menu.tk_popup(evento.x_root, evento.y_root)
+
+    def cerrar_flotante(self):
+        if self.flotante is not None:
+            self.flotante.destroy()
+            self.flotante = None
+            self._fotos.pop(self.flotante_lienzo, None)
 
     def _menu_vivo(self):
         # Botón VIVO: el mismo camino que pedirlo por texto o voz.
@@ -472,8 +569,10 @@ class Cara:
                                   ("PANTALLA EN VIVO", "mira mi pantalla en vivo"),
                                   ("LAS DOS", "mira mi camara y mi pantalla en vivo")):
             menu.add_command(label=etiqueta, command=lambda m=mensaje: self.enviar(m))
+        menu.add_separator()
+        menu.add_command(label=("OCULTAR" if self.prefs["vista_vivo"] else "MOSTRAR") + " VISTA EN VIVO",
+                         command=self.alternar_vista_vivo)
         if vivo.activas():
-            menu.add_separator()
             menu.add_command(label="DEJAR DE MIRAR", command=lambda: self.enviar("deja de mirar"))
         menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
 
@@ -650,9 +749,13 @@ class Cara:
         self.lbl_reloj.pack(pady=(2, 0))
         self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9))
         self.lbl_estado.pack(pady=(2, 14))
-        # Fase 23: miniatura de lo que Casper ve en vivo (solo durante la sesión).
-        self.vista_vivo = tk.Label(v, bg=d.NEGRO, highlightthickness=1, highlightbackground=d.ROJO_VIVO)
-        self._foto_vivo, self._habia_vivo = None, False
+        # Fase 23 (ronda 2): la vista en vivo del chat, con el HUD de landmarks.
+        # Se coloca entre el rostro y el chat solo durante la sesión; un clic la oculta.
+        self.vista_vivo = tk.Label(v, bg=d.NEGRO, highlightthickness=1,
+                                   highlightbackground=d.ROJO_VIVO, cursor="hand2")
+        self.vista_vivo.bind("<Button-1>", lambda e: self.alternar_vista_vivo())
+        self._foto_vivo, self._vista_imagen, self._habia_vivo = None, None, False
+        self.flotante = None
         # Aviso de recordatorio: aparece aquí (y en el compacto) cuando suena.
         self.aviso_lbl = tk.Label(v, bg=d.GRAFITO, fg=d.BLANCO, font=self.F("texto", 10),
                                   padx=14, pady=8, cursor="hand2", anchor="w")
@@ -777,6 +880,10 @@ class Cara:
 
     def _dibujar_avatares(self, t):
         ondas = self.estado == "escuchando"
+        if self.flotante is not None:
+            self._pintar_rostro(self.flotante_lienzo, 104, t, False)
+        if self.root.state() != "withdrawn":
+            self._pintar_vista_vivo()
         if self.compacto is not None:
             self._pintar_rostro(self.compacto_lienzo, d.ALTO_AVATAR["compacto"], t, ondas)
         elif self.root.state() != "withdrawn" and self._vista == "inicio":
@@ -1091,10 +1198,10 @@ class Cara:
         titulo("INTERFAZ")
         self.var_reducir = tk.BooleanVar(value=self.prefs["animaciones_reducidas"])
         self.var_encima = tk.BooleanVar(value=self.prefs["siempre_encima"])
-        self.var_previa = tk.BooleanVar(value=self.prefs["vista_previa_vivo"])
+        self.var_previa = tk.BooleanVar(value=self.prefs["vista_vivo"])
         for texto, var in (("Reducir animaciones", self.var_reducir),
                            ("Siempre encima", self.var_encima),
-                           ("Vista previa de lo que veo en vivo", self.var_previa)):
+                           ("Vista en vivo en el chat (con landmarks; solo local)", self.var_previa)):
             tk.Checkbutton(v, text=texto, variable=var, command=self._guardar_interfaz,
                            bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO,
                            activebackground=d.NEGRO, activeforeground=d.BLANCO,
@@ -1119,7 +1226,7 @@ class Cara:
     def _guardar_interfaz(self):
         self.prefs = preferencias.guardar(animaciones_reducidas=self.var_reducir.get(),
                                           siempre_encima=self.var_encima.get(),
-                                          vista_previa_vivo=self.var_previa.get())
+                                          vista_vivo=self.var_previa.get())
         self.root.attributes("-topmost", self.prefs["siempre_encima"])
 
     def alternar_encima(self):

@@ -22,6 +22,10 @@ ROJO_VIVO = "#E32636"    # actividad crítica: error, privacidad en uso, ALERT
 
 PALETA = {"negro": NEGRO, "carbon": CARBON, "grafito": GRAFITO, "metal": METAL,
           "acero": ACERO, "plata": PLATA, "blanco": BLANCO, "rojo": ROJO, "rojo_vivo": ROJO_VIVO}
+# Fase 23: no es un color de la paleta sino la "clave" que Windows vuelve
+# transparente en el avatar flotante (-transparentcolor). Casi negro, para
+# que el borde suavizado del rostro no deje halo de color.
+TRANSPARENTE = "#010101"
 
 # --- Tipografía ---
 # rol -> (familia que se carga de assets/fonts, respaldo del sistema).

@@ -27,6 +27,7 @@ import threading
 import time
 import urllib.request
 
+import diseno
 import memoria
 import ojos
 from web import WebError
@@ -41,10 +42,16 @@ UMBRAL_MOVIMIENTO = 0.02   # entre dos fotogramas seguidos: David se está movie
 MIN_ENTRE_MIRADAS = 4.0    # s: ni con cambios constantes se pregunta a Gemini más seguido
 PAUSA_MINUTO = 60.0        # s sin nube tras un 429 por minuto
 PAUSA_SIN_RED = 30.0
-MODELO_POSE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "modelos",
-                           "pose_landmarker_lite.task")
-URL_POSE = ("https://storage.googleapis.com/mediapipe-models/pose_landmarker/"
-            "pose_landmarker_lite/float16/latest/pose_landmarker_lite.task")
+CARPETA_MODELOS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "modelos")
+# Modelos de MediaPipe (se descargan una vez, ~17 MB entre los tres). Los tres
+# juntos cuestan ~22 ms por fotograma en CPU: de sobra para 8 fps.
+_URL = "https://storage.googleapis.com/mediapipe-models/"
+MODELOS = {"pose": ("pose_landmarker_lite.task",
+                    _URL + "pose_landmarker/pose_landmarker_lite/float16/latest/pose_landmarker_lite.task"),
+           "manos": ("hand_landmarker.task",
+                     _URL + "hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task"),
+           "rostro": ("face_landmarker.task",
+                      _URL + "face_landmarker/face_landmarker/float16/latest/face_landmarker.task")}
 
 
 def muestreo():
@@ -72,6 +79,10 @@ class Sesion:
         self.desde = time.strftime("%H:%M")  # hora de reloj, para la cara
         self.parada = threading.Event()
         self.fotograma = None         # el último, solo en memoria; se sobrescribe
+        # Ronda 2: el último fotograma con sus landmarks, juntos (una sola
+        # asignación: la cara lo lee desde otro hilo) y un contador de cuadros.
+        self.cuadro = None            # (imagen, marcas) — marcas: {"pose", "manos", "rostro"}
+        self.n = 0
         self.anterior = None          # miniatura del fotograma anterior (movimiento)
         self.referencia = None        # miniatura de la última mirada a la nube (cambio)
         self.percepcion = {"presente": None, "mano_levantada": False,
@@ -169,19 +180,22 @@ def debe_mirar(ahora, sesion, intervalo=None):
     return sesion.percepcion["cambio"] >= UMBRAL_CAMBIO or desde >= (intervalo or muestreo())
 
 
-def paso(sesion, imagen, ahora, pose=None):
+def paso(sesion, imagen, ahora, pose=None, percibir=None):
     # Un fotograma: percepción local y, si toca, una mirada a la nube por las
-    # alertas. pose(imagen, ahora) -> landmarks o None (MediaPipe), o None si
-    # no hay MediaPipe. Devuelve los avisos que generó este paso.
+    # alertas. percibir(imagen, ahora) -> {"pose", "manos", "rostro"} con los
+    # landmarks de MediaPipe (pose(imagen, ahora) -> solo la pose, o None si
+    # no hay MediaPipe). Devuelve los avisos que generó este paso.
     actual = miniatura(imagen)
     sesion.fotograma = imagen
     sesion.percepcion["movimiento"] = diferencia(sesion.anterior, actual)
     sesion.percepcion["cambio"] = diferencia(sesion.referencia, actual)
     sesion.anterior = actual
-    if pose is not None:
-        puntos = pose(imagen, ahora)
-        sesion.percepcion["presente"] = bool(puntos)
-        sesion.percepcion["mano_levantada"] = mano_levantada(puntos)
+    marcas = percibir(imagen, ahora) if percibir else (
+        {"pose": pose(imagen, ahora)} if pose else {})
+    if percibir or pose:
+        sesion.percepcion["presente"] = bool(marcas.get("pose") or marcas.get("rostro"))
+        sesion.percepcion["mano_levantada"] = mano_levantada(marcas.get("pose"))
+    sesion.cuadro, sesion.n = (imagen, marcas), sesion.n + 1
     if not debe_mirar(ahora, sesion):
         return []
     sesion.ultimo_envio, sesion.referencia = ahora, actual
@@ -256,34 +270,125 @@ def abrir(fuente):
     return _Camara() if fuente == "camara" else _Pantalla()
 
 
-def _pose_local():
-    # MediaPipe Pose en modo VIDEO, o None si no está o no hay modelo (entonces
-    # la percepción local se queda en movimiento y se dice).
+def _modelo(clave):
+    nombre, url = MODELOS[clave]
+    ruta = os.path.join(CARPETA_MODELOS, nombre)
+    if not os.path.exists(ruta):
+        os.makedirs(CARPETA_MODELOS, exist_ok=True)
+        urllib.request.urlretrieve(url, ruta)  # una sola vez
+    return ruta
+
+
+def _percepcion_local():
+    # MediaPipe en modo VIDEO: pose, manos y rostro. Devuelve percibir(imagen,
+    # ahora) -> {"pose": puntos|None, "manos": [puntos...], "rostro": [puntos...]},
+    # o None si no hay MediaPipe (la percepción se queda en movimiento y se dice).
+    # Un modelo que no carga se omite; los otros siguen.
     try:
         os.environ.setdefault("GLOG_minloglevel", "2")
         import mediapipe as mp
-        if not os.path.exists(MODELO_POSE):
-            os.makedirs(os.path.dirname(MODELO_POSE), exist_ok=True)
-            urllib.request.urlretrieve(URL_POSE, MODELO_POSE)  # ~6 MB, una sola vez
-        opciones = mp.tasks.vision.PoseLandmarkerOptions(
-            base_options=mp.tasks.BaseOptions(model_asset_path=MODELO_POSE),
-            running_mode=mp.tasks.vision.RunningMode.VIDEO, num_poses=1)
-        detector = mp.tasks.vision.PoseLandmarker.create_from_options(opciones)
+        import numpy as np
     except Exception:
         return None
-    import numpy as np
+    v, base, modo = mp.tasks.vision, mp.tasks.BaseOptions, mp.tasks.vision.RunningMode.VIDEO
+    fabricas = {
+        "pose": lambda r: v.PoseLandmarker.create_from_options(v.PoseLandmarkerOptions(
+            base_options=base(model_asset_path=r), running_mode=modo, num_poses=1)),
+        "manos": lambda r: v.HandLandmarker.create_from_options(v.HandLandmarkerOptions(
+            base_options=base(model_asset_path=r), running_mode=modo, num_hands=2)),
+        "rostro": lambda r: v.FaceLandmarker.create_from_options(v.FaceLandmarkerOptions(
+            base_options=base(model_asset_path=r), running_mode=modo, num_faces=1)),
+    }
+    detectores = {}
+    for clave, fabrica in fabricas.items():
+        try:
+            detectores[clave] = fabrica(_modelo(clave))
+        except Exception:
+            pass
+    if not detectores:
+        return None
 
-    def pose(imagen, ahora):
-        datos = np.asarray(imagen.convert("RGB"))
-        r = detector.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=datos),
-                                      int(ahora * 1000))
-        return r.pose_landmarks[0] if r.pose_landmarks else None
-    pose.cerrar = detector.close
-    return pose
+    def percibir(imagen, ahora):
+        mp_img = mp.Image(image_format=mp.ImageFormat.SRGB, data=np.asarray(imagen.convert("RGB")))
+        t = int(ahora * 1000)
+        marcas = {}
+        if "pose" in detectores:
+            r = detectores["pose"].detect_for_video(mp_img, t)
+            marcas["pose"] = r.pose_landmarks[0] if r.pose_landmarks else None
+        if "manos" in detectores:
+            marcas["manos"] = list(detectores["manos"].detect_for_video(mp_img, t).hand_landmarks)
+        if "rostro" in detectores:
+            marcas["rostro"] = list(detectores["rostro"].detect_for_video(mp_img, t).face_landmarks)
+        return marcas
+    percibir.cerrar = lambda: [d.close() for d in detectores.values()]
+    return percibir
+
+
+# --- HUD: los landmarks dibujados sobre lo que ve (solo local, nunca se sube) ---
+
+def que_dibujar(fuente, marcas):
+    # Capas del HUD según la sesión: en pantalla, la captura tal cual (nada);
+    # en cámara, las capas que MediaPipe encontró en este fotograma. Pura.
+    if fuente != "camara" or not marcas:
+        return []
+    return [c for c in ("pose", "manos", "rostro") if marcas.get(c)]
+
+
+def _conexiones():
+    import mediapipe as mp
+    v = mp.tasks.vision
+    return {"pose": v.PoseLandmarksConnections.POSE_LANDMARKS,
+            "manos": v.HandLandmarksConnections.HAND_CONNECTIONS,
+            "rostro": v.FaceLandmarksConnections.FACE_LANDMARKS_CONTOURS}
+
+
+HUD_COLOR = {"pose": diseno.BLANCO, "manos": diseno.ROJO_VIVO, "rostro": diseno.PLATA}
+
+
+def dibujar_hud(fuente, imagen, marcas, tam):
+    # La imagen ajustada a tam (ancho, alto) con los landmarks encima, estilo
+    # HUD de OBSIDIAN: blanco la pose, rojo las manos, plata el rostro.
+    from PIL import ImageDraw
+    vista = imagen.convert("RGB")
+    vista.thumbnail(tam)
+    capas = que_dibujar(fuente, marcas)
+    if not capas:
+        return vista
+    w, h = vista.size
+    lapiz = ImageDraw.Draw(vista)
+    try:
+        conexiones = _conexiones()
+    except ImportError:
+        conexiones = {}  # sin MediaPipe no hay líneas: solo los puntos
+    for capa in capas:
+        grupos = [marcas[capa]] if capa == "pose" else marcas[capa]
+        color, grosor = HUD_COLOR[capa], 1 if capa == "rostro" else 2
+        for puntos in grupos:
+            xy = [(p.x * w, p.y * h) for p in puntos]
+            for c in conexiones.get(capa, ()):
+                if c.start < len(xy) and c.end < len(xy):
+                    lapiz.line([xy[c.start], xy[c.end]], fill=color, width=grosor)
+            if capa != "rostro" or not conexiones:
+                for x, y in xy:
+                    lapiz.ellipse([x - 2, y - 2, x + 2, y + 2], outline=color)
+    return vista
+
+
+def contenido_vista(mostrar):
+    # Qué enseña la vista en vivo del chat: None (sin sesión o desactivada) o
+    # (fuente, imagen, marcas) del último cuadro. Con las dos sesiones, la
+    # cámara (es la que lleva HUD). Pura sobre el estado de las sesiones.
+    if not mostrar:
+        return None
+    for fuente in FUENTES:
+        s = sesiones.get(fuente)
+        if s is not None and s.cuadro is not None:
+            return (fuente,) + s.cuadro
+    return None
 
 
 def _bucle(sesion):
-    pose = _pose_local() if sesion.fuente == "camara" else None
+    pose = _percepcion_local() if sesion.fuente == "camara" else None
     sesion.sin_pose = sesion.fuente == "camara" and pose is None
     intervalo = 1.0 / FPS[sesion.fuente]
     try:
@@ -295,7 +400,7 @@ def _bucle(sesion):
                     parar([sesion.fuente])
                     al_avisar(f"Dejé de ver la {NOMBRE[sesion.fuente]}: {e}")
                 return
-            for aviso in paso(sesion, imagen, time.monotonic(), pose):
+            for aviso in paso(sesion, imagen, time.monotonic(), percibir=pose):
                 al_avisar(aviso)
             sesion.parada.wait(intervalo)
     finally:

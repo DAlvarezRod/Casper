@@ -298,3 +298,65 @@ def test_panel_dice_que_ve_desde_cuando_y_el_ultimo_analisis(lectores):
     assert "Una persona frente al portátil." in panel
     vivo.parar()
     assert vivo.estado_panel() == ""
+
+
+# --- Ronda 2: vista en vivo con HUD y avatar flotante ---
+
+class _P:
+    # Un landmark de mentira (MediaPipe da x, y normalizados de 0 a 1).
+    def __init__(self, x, y):
+        self.x, self.y = x, y
+
+
+def _pose():
+    return [_P(0.3 + 0.01 * i, 0.2 + 0.015 * i) for i in range(33)]
+
+
+def test_que_se_dibuja_segun_la_sesion():
+    marcas = {"pose": _pose(), "manos": [[_P(0.5, 0.5)] * 21], "rostro": []}
+    assert vivo.que_dibujar("camara", marcas) == ["pose", "manos"]  # sin rostro en este cuadro
+    assert vivo.que_dibujar("camara", {}) == []                    # nadie: la imagen tal cual
+    assert vivo.que_dibujar("pantalla", marcas) == []              # pantalla: la captura tal cual
+
+
+def test_el_hud_dibuja_encima_en_camara_y_no_toca_la_pantalla():
+    imagen = _imagen((0, 0, 0))
+    limpia = vivo.dibujar_hud("pantalla", imagen, {"pose": _pose()}, (320, 180))
+    assert limpia.getextrema() == ((0, 0), (0, 0), (0, 0))       # tal cual: todo negro
+    hud = vivo.dibujar_hud("camara", imagen, {"pose": _pose(), "manos": [], "rostro": []}, (320, 180))
+    assert hud.size == (320, 180) and hud.getextrema() != limpia.getextrema()
+    assert imagen.getextrema() == ((0, 0), (0, 0), (0, 0))        # el original no se toca
+
+
+def test_la_vista_aparece_con_la_sesion_y_se_va_al_parar(lectores):
+    assert vivo.contenido_vista(True) is None                    # sin sesión: el chat como siempre
+    main.process_message("mira mi camara y mi pantalla en vivo")
+    assert vivo.contenido_vista(True) is None                    # aún sin fotograma
+    marcas = {"pose": _pose()}
+    vivo.paso(vivo.sesiones["pantalla"], _imagen((9, 9, 9)), 0.0)
+    assert vivo.contenido_vista(True)[0] == "pantalla"
+    vivo.paso(vivo.sesiones["camara"], _imagen(), 0.0, percibir=lambda img, t: marcas)
+    fuente, imagen, dibujo = vivo.contenido_vista(True)
+    assert fuente == "camara" and dibujo is marcas               # con las dos, la cámara (lleva HUD)
+    assert vivo.contenido_vista(False) is None                   # desactivada por David
+    main.process_message("deja de mirar")
+    assert vivo.contenido_vista(True) is None                    # al parar, el chat vuelve a su sitio
+
+
+def test_percepcion_con_manos_y_rostro_da_presencia():
+    s = vivo.Sesion("camara", _Lector(), 0.0)
+    vivo.paso(s, _imagen(), 0.0, percibir=lambda img, t: {"pose": None, "manos": [],
+                                                          "rostro": [[_P(0.5, 0.5)]]})
+    assert s.percepcion["presente"] and s.n == 1                 # el rostro basta para "hay alguien"
+    vivo.paso(s, _imagen(), 0.1, percibir=lambda img, t: {"pose": None, "manos": [], "rostro": []})
+    assert s.percepcion["presente"] is False and s.n == 2
+
+
+@pytest.mark.parametrize("pantalla, al_frente, mini, visible", [
+    (True, False, False, True),    # mira la pantalla y David está en otra app: presencia visible
+    (True, True, False, False),    # la ventana de Casper delante: no hace falta
+    (True, False, True, False),    # el MINI ya es esa presencia
+    (False, False, False, False),  # sin sesión de pantalla (o al parar): desaparece
+])
+def test_cuando_aparece_el_avatar_flotante(pantalla, al_frente, mini, visible):
+    assert cara.ver_flotante(pantalla, al_frente, mini) is visible
