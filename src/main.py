@@ -32,6 +32,7 @@ from voz import escuchar, hablar
 from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
+import cerebro
 import avatar
 import ojos
 import conectores
@@ -518,7 +519,7 @@ def cmd_ayuda():
         "convertir <cantidad> <moneda> a <moneda>, noticias\n"
         "VOZ: decir <texto>, escuchar, voz on|off\n"
         "CEREBRO: si no entiendo un comando, le pregunto al modelo (Ollama local o Gemini).\n"
-        "MEMORIA: recuerda que <hecho>, que sabes de mi, olvida <n>\n"
+        "MEMORIA: recuerda que <hecho>, que has aprendido de mi, olvida <n>, resume la memoria\n"
         "SISTEMA: estado del sistema, bateria, captura de pantalla, "
         "abrir app <nombre>, volumen <0-100|subir|bajar|silenciar>, bloquear, apagar, reiniciar, limpiar\n"
         "NOTAS: nota <texto>, ver notas, borrar nota <n>\n"
@@ -1037,19 +1038,107 @@ def cmd_recuerda_hecho(args):
 
 
 def cmd_que_sabes():
-    hechos = memoria.listar_hechos()
-    if not hechos:
+    # Fase 16: hechos, preferencias aprendidas y episodios recientes, con una
+    # sola numeración (la que usa «olvida <n>»). Solo con hechos, igual que antes.
+    elementos = memoria.aprendido()
+    if not elementos:
         return "No me has pedido que recuerde nada todavía. Prueba: recuerda que nací en 2007"
-    lineas = [f"{i + 1}. {texto}" for i, (_, texto) in enumerate(hechos)]
-    return "Esto es lo que sé de ti:\n" + "\n".join(lineas)
+    titulos = {"hecho": "Esto es lo que sé de ti:",
+               "preferencia": "Preferencias que aprendí de ti:",
+               "episodio": "Lo que hablamos estos días:"}
+    lineas, anterior = [], None
+    for i, (tipo, _, texto) in enumerate(elementos):
+        if tipo != anterior:
+            lineas.append(titulos[tipo])
+            anterior = tipo
+        lineas.append(f"{i + 1}. {texto}")
+    if anterior != "hecho":
+        lineas.append("«olvida <n>» borra cualquiera de ellos.")
+    return "\n".join(lineas)
 
 
 def cmd_olvida(numero):
     numero = NUMEROS.get(numero.strip(), numero.strip())
-    texto = memoria.borrar_hecho(numero)
-    if texto is None:
+    olvidado = memoria.olvidar(numero)
+    if olvidado is None:
         return "Uso: olvida <número>. Mira lo que sé con 'que sabes de mi'."
-    return f"Olvidado: {texto}"
+    tipo, texto = olvidado
+    if tipo == "episodio":
+        return f"Olvidado el día {texto.split(':')[0]}: su resumen y lo que hablamos."
+    return f"Olvidado: {texto}" if tipo == "hecho" else f"Olvidada la preferencia: {texto}"
+
+
+# --- Fase 16: memoria que aprende ---
+
+def _resumir_dia(fecha, turnos, hechos, preferencias):
+    # Una llamada al cerebro por día. Solo lo que está en los turnos: el
+    # resumen es lo único que Casper recordará de ese día.
+    sistema = (
+        "Resumes un día de conversación entre David y Casper (su asistente) para la memoria "
+        "de Casper. Usa solo lo que aparece en los turnos: no inventes ni completes. "
+        "Responde exactamente con este formato:\n"
+        "RESUMEN: 2 a 4 frases en español de qué hablaron y qué quedó hecho o pendiente.\n"
+        "TEMAS: hasta 5 temas cortos separados por comas.\n"
+        "CIERRE: una frase corta de dónde quedó la conversación, en primera persona del "
+        "plural y empezando por un verbo en pasado (p. ej. «dejamos el parser a medio escribir»).\n"
+        "PREFERENCIAS: una línea «- ...» por cada preferencia que David expresó claramente "
+        "(cómo quiere que Casper le responda, rutinas, gustos), en tercera persona; «ninguna» "
+        "si no hay. No repitas las ya conocidas y nunca propongas una que contradiga sus hechos: "
+        "los hechos mandan.")
+    texto = (f"Hechos de David (mandan): {'; '.join(hechos) or 'ninguno'}\n"
+             f"Preferencias ya conocidas: {'; '.join(preferencias) or 'ninguna'}\n"
+             f"Turnos del {fecha}:\n"
+             + "\n".join(f"{'David' if rol == 'usuario' else 'Casper'}: {t[:600]}"
+                         for rol, t in turnos))
+    return cerebro.resumir(sistema, texto[-14000:])
+
+
+def consolidar_memoria(incluir_hoy=False):
+    # Al arrancar (y con «resume la memoria»): los días sin episodio se
+    # resumen. Sin red no pasa nada: quedan para el próximo arranque.
+    return memoria.consolidar(_resumir_dia, incluir_hoy=incluir_hoy)
+
+
+def cmd_resumir_memoria():
+    try:
+        fechas = consolidar_memoria(incluir_hoy=True)
+    except Exception as e:
+        return f"No pude resumir la memoria ahora ({e}). Lo intento en el próximo arranque."
+    if not fechas:
+        return "No hay conversaciones sin resumir."
+    return ("Resumido: " + ", ".join(fechas) + ". Míralo con «qué has aprendido de mí».")
+
+
+# Preferencias de tono dichas en conversación (11 dic: «créete un poco
+# sabelotodo»). Se guardan al momento y se dice, nunca en silencio. Lo que
+# esta lista no pille lo recoge el resumen del día.
+_PIDE_TONO = re.compile(
+    r"\bcreete\b|\bhazte (?:el|la|un|una|mas)\b|(?:^|, )(?:casper,? )?se (?:mas|menos|un poco)\b|"
+    r"\b(?:hablame|respondeme|contestame|habla|responde|contesta) (?:mas|menos|siempre|con mas|"
+    r"con menos|como un|como una|en tono)\b|"
+    r"\b(?:me gusta|me encanta|prefiero) (?:que|cuando) (?:me )?(?:hables|respondas|contestes|seas)\b|"
+    r"\b(?:me gusta|me encanta) (?:ese|este|tu) tono\b|\bsigue (?:con ese tono|asi de)\b|"
+    r"\bno (?:me )?(?:hables|respondas|contestes|seas) (?:tan|con|como)\b")
+
+
+def _anotar_preferencia(message):
+    # Devuelve el aviso que se añade a la respuesta, o "" si no hay nada que anotar.
+    if not _PIDE_TONO.search(message):
+        return ""
+    texto = f"Tono que pidió David: «{message[:200]}»"
+    if memoria.guardar_preferencia(texto, "conversación") is None:
+        return ""
+    n = next(i + 1 for i, (tipo, _, t) in enumerate(memoria.aprendido())
+             if tipo == "preferencia" and t == texto)
+    return f"\n(Lo anoto como preferencia {n}: {texto}. «olvida {n}» la borra.)"
+
+
+def _contexto(message):
+    # Lo que el cerebro recibe de la memoria. Sin episodios ni preferencias
+    # el prompt sale igual que antes de la Fase 16.
+    return {"historial": memoria.obtener_historial(8),
+            "hechos": [texto for _, texto in memoria.listar_hechos()],
+            **memoria.contexto_aprendido(message)}
 
 
 
@@ -1092,6 +1181,10 @@ COMMANDS = {
     "ver notas": cmd_ver_notas,
     "ver tareas": cmd_ver_tareas,
     "que sabes de mi": cmd_que_sabes,
+    "que has aprendido de mi": cmd_que_sabes,
+    "que has aprendido sobre mi": cmd_que_sabes,
+    "resume la memoria": cmd_resumir_memoria,
+    "resumir memoria": cmd_resumir_memoria,
     "dolar": cmd_dolar,
     "precio del dolar": cmd_dolar,
     "noticias": cmd_noticias,
@@ -1152,13 +1245,14 @@ FRASES = {
 #   decir, voz, escuchar. El modelo jamás debe interceptarlos: un "si"
 #   respondido por el modelo dejaría colgada la confirmación de un apagado,
 #   y "salir" debe cerrar la CLI, no conversar.
-# - sin herramienta: memoria (recuerda que / que sabes de mi / olvida),
-#   dólar, noticias, captura, dado, moneda, limpiar, ayuda. Si los recibiera
-#   el modelo, solo podría decir que no puede (o peor, fingir que lo hizo).
+# - sin herramienta: memoria (recuerda que / que sabes de mi / que has
+#   aprendido de mi / olvida / resume la memoria), dólar, noticias, captura,
+#   dado, moneda, limpiar, ayuda. Si los recibiera el modelo, solo podría
+#   decir que no puede (o peor, fingir que lo hizo).
 SOLO_DESPACHADOR = {
     cmd_salir, cmd_si, cmd_no, cmd_apagar, cmd_reiniciar, cmd_bloquear,
     cmd_decir, cmd_voz, cmd_escuchar,
-    cmd_recuerda_hecho, cmd_que_sabes, cmd_olvida,
+    cmd_recuerda_hecho, cmd_que_sabes, cmd_olvida, cmd_resumir_memoria,
     cmd_dolar, cmd_noticias, cmd_captura, cmd_donde_captura,
     cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda,
 }
@@ -1226,17 +1320,21 @@ def process_message(message):
 
 
 def _procesar(message):
+    # Fase 16: una preferencia de tono se anota ANTES de pensar (este mismo
+    # turno ya la sigue) y la respuesta lo dice: nada se aprende en silencio.
+    message = FRASES.get(message, message)
+    aviso = "" if _es_solo_despachador(message) else _anotar_preferencia(message)
+    respuesta = _responder(message)
+    return respuesta + aviso if aviso and isinstance(respuesta, str) else respuesta
+
+
+def _responder(message):
     # Fase 12: Casper razona primero. El bucle agente (agente.py) recibe el
     # mensaje; si no puede correr o falla (sin clave, sin internet, 429,
     # timeout, lo que sea), responde el despachador de siempre, en silencio.
-    message = FRASES.get(message, message)
     if not _es_solo_despachador(message) and not _agente_en_pausa():
         try:
-            contexto = {
-                "historial": memoria.obtener_historial(8),
-                "hechos": [texto for _, texto in memoria.listar_hechos()],
-            }
-            respuesta = agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto)
+            respuesta = agente.pensar(message, EJECUTORES_LLM, USUARIO, _contexto(message))
             _cortocircuito["desde"] = None  # el modelo respondió: cerrado de nuevo
         except Exception as e:
             respuesta = None
@@ -1324,11 +1422,7 @@ def _despachar(message):
     # que el usuario le pidió recordar. Si no hay cerebro disponible,
     # devolvemos la respuesta de siempre.
     try:
-        contexto = {
-            "historial": memoria.obtener_historial(8),
-            "hechos": [texto for _, texto in memoria.listar_hechos()],
-        }
-        respuesta = responder_llm(message, EJECUTORES_LLM, USUARIO, contexto)
+        respuesta = responder_llm(message, EJECUTORES_LLM, USUARIO, _contexto(message))
     except Exception:
         respuesta = None
     if respuesta is not None:
@@ -1415,6 +1509,11 @@ def main():
     # de los vencidos.
     _mostrar_informe_pendiente()
     _reprogramar_recordatorios()
+    # Fase 16: los días anteriores sin resumir se vuelven episodios.
+    try:
+        consolidar_memoria()
+    except Exception as e:
+        print(f"(No pude resumir los días anteriores: {e}. Lo intento en el próximo arranque.)")
     print("Escribe 'salir' para terminar.")
 
     while True:

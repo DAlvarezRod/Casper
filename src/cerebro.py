@@ -130,7 +130,7 @@ DEFINICIONES_HERRAMIENTAS = [
 DEFINICIONES_HERRAMIENTAS += conectores.definiciones()
 
 
-def _prompt_sistema(usuario, hechos=None):
+def _prompt_sistema(usuario, hechos=None, preferencias=None, episodios=None):
     nombre = usuario.get("nombre", "el usuario")
     prompt = (
         f"Eres Casper, el asistente personal de {nombre}, "
@@ -178,13 +178,31 @@ def _prompt_sistema(usuario, hechos=None):
         "usa la herramienta fecha para saber el año actual y calcula paso a paso "
         "antes de responder: nunca adivines la edad.\n"
         f"Si preguntan quién es el usuario: es {nombre}.\n"
-        "No inventes datos en tiempo real (clima, dólar, noticias): usa las herramientas."
+        "No inventes datos en tiempo real (clima, dólar, noticias): usa las herramientas.\n"
+        # Fase 16 (11 dic): en vivo dijo «tengo archivada cada réplica en mi
+        # contexto» y «memoria temporal impecable». Su memoria, tal cual es.
+        "Tu memoria, con exactitud, es esto y nada más: (1) los hechos que David te pidió "
+        "recordar; (2) preferencias que aprendiste de él, en una lista que él ve y puede borrar; "
+        "(3) episodios: un resumen por día de conversaciones anteriores, no la transcripción; "
+        "(4) los últimos mensajes de esta conversación. No tienes archivada cada réplica ni una "
+        "memoria perfecta. Si algo no está ahí, di que no lo recuerdas o que no tienes episodio "
+        "de ese día, con tu carácter pero sin inventar. Al hablar de un día pasado, cita su "
+        "fecha. David ve lo que aprendiste con «qué has aprendido de mí» y lo borra con "
+        "«olvida <n>»."
     )
     if hechos:
         # Los hechos son memoria duradera: lo que el usuario te pidió recordar.
         # Van en el prompt porque el modelo no tiene acceso a la base de datos.
         lineas = "\n".join(f"- {h}" for h in hechos)
         prompt += f"\nLo que sabes de {nombre} (lo que te pidió recordar):\n{lineas}"
+    if preferencias:
+        # Fase 16: aprendidas, no dictadas. Por debajo de los hechos, siempre.
+        lineas = "\n".join(f"- {p}" for p in preferencias)
+        prompt += ("\nPreferencias que aprendiste de David (síguelas; si alguna contradice "
+                   f"un hecho de arriba, manda el hecho):\n{lineas}")
+    if episodios:
+        lineas = "\n".join(f"- {e}" for e in episodios)
+        prompt += f"\nEpisodios de días anteriores (resúmenes, lo único que recuerdas de esos días):\n{lineas}"
     return prompt
 
 
@@ -195,7 +213,8 @@ def _mensajes(mensaje, usuario, contexto):
     contexto = contexto or {}
     hechos = contexto.get("hechos") or []
     historial = contexto.get("historial") or []
-    mensajes = [{"role": "system", "content": _prompt_sistema(usuario, hechos)}]
+    mensajes = [{"role": "system", "content": _prompt_sistema(
+        usuario, hechos, contexto.get("preferencias"), contexto.get("episodios"))}]
     for rol, texto in historial:
         mensajes.append({"role": "user" if rol == "usuario" else "assistant",
                          "content": texto})
@@ -301,6 +320,20 @@ def proveedor_base():
     if forzado == "ollama" or (not forzado and not os.environ.get("GEMINI_API_KEY")):
         return "ollama"
     return "gemini"
+
+
+def resumir(sistema, texto):
+    # Fase 16: el resumen de un día de memoria, sin herramientas. Es dato
+    # personal: va a donde ya van los hechos (Gemini, u Ollama en local),
+    # nunca a Nemotron. Si falla, la excepción sube y el día queda pendiente.
+    if proveedor_base() == "ollama":
+        datos = llamar_ollama({"model": modelo_ollama(), "stream": False, "messages": [
+            {"role": "system", "content": sistema}, {"role": "user", "content": texto}]})
+        return (datos.get("message") or {}).get("content") or ""
+    datos = llamar_gemini({"system_instruction": {"parts": [{"text": sistema}]},
+                           "contents": [{"role": "user", "parts": [{"text": texto}]}]})
+    partes = ((datos.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
+    return "".join(p.get("text", "") for p in partes)
 
 
 def a_contents(mensajes):

@@ -23,6 +23,7 @@ import avatar
 import cerebro
 import investigacion
 import main
+import memoria
 import ojos
 import preferencias
 import voz
@@ -73,6 +74,9 @@ def _entorno_limpio(monkeypatch, tmp_path):
     # OBSIDIAN: nunca la voz neuronal real (red) ni el preferencias.json real.
     monkeypatch.setattr(voz, "edge_tts", None)
     monkeypatch.setattr(preferencias, "RUTA", str(tmp_path / "preferencias.json"))
+    # Fase 16: nunca el casper.db real. Con episodios y preferencias en él,
+    # el contexto del cerebro cambiaría según los datos de David.
+    monkeypatch.setattr(memoria, "DB_PATH", str(tmp_path / "casper.db"))
     # Estado global de un turno a otro: el modelo usado y la forma manual.
     monkeypatch.setitem(agente.ultimo_turno, "modelos", [])
     monkeypatch.setitem(avatar.forma_manual, "forma", None)

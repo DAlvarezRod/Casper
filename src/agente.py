@@ -450,7 +450,10 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
                " Tu forma ahora cambia sola según la tarea."))
     # El prompt del sistema se arma una sola vez por turno. El público (sin
     # hechos de la memoria) es el único que puede ver Nemotron.
-    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or []) + REGLAS_AGENTE + nota
+    # Fase 16: preferencias y episodios también son memoria: solo en el privado.
+    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or [],
+                                      contexto.get("preferencias"), contexto.get("episodios")
+                                      ) + REGLAS_AGENTE + nota
     publico = cerebro._prompt_sistema(usuario, []) + REGLAS_AGENTE + nota
     mensajes = cerebro._mensajes(mensaje, usuario, contexto)
     if proveedor == "ollama":

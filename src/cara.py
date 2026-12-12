@@ -24,7 +24,7 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 from collections import deque
-from datetime import datetime
+from datetime import date, datetime
 
 # Los módulos de Casper se importan entre sí por nombre corto
 # ("from voz import ..."), así que src/ tiene que estar en el path.
@@ -51,6 +51,25 @@ def nombre_corto():
 def saludo(hora, nombre):
     # Mismas franjas que el resumen de la CLI.
     return f"{casper.saludo_hora(hora)}, {nombre}"
+
+
+def recuerdo_de_sesion(episodio, hoy):
+    # Fase 16: «Ayer dejamos el parser a medio escribir.» bajo el saludo,
+    # solo si hay un episodio real detrás. episodio: memoria.ultimo_episodio(),
+    # (fecha, resumen, temas, cierre) o None. Más de dos semanas: no se menciona.
+    if not episodio:
+        return ""
+    fecha, _, temas, cierre = episodio
+    f = date.fromisoformat(fecha)
+    dias = (hoy - f).days
+    if not 1 <= dias <= 14:
+        return ""
+    cuando = ("Ayer" if dias == 1 else f"El {memoria.DIAS[f.weekday()]}" if dias < 7
+              else f"El {f.day} de {memoria.MESES[f.month - 1]}")
+    if cierre:
+        return f"{cuando} {cierre[0].lower()}{cierre[1:].rstrip('.')}."
+    temas = [t for t in temas.split(", ") if t][:2]
+    return f"{cuando} hablamos de {' y '.join(temas)}." if temas else ""
 
 
 def responder(mensaje):
@@ -309,6 +328,14 @@ class Cara:
         agente.al_paso = lambda h, m: self.cola.put(lambda: self._paso(h, m))
         self._tick()
         self._tick_lento()
+        # Fase 16: al primer arranque del día, los días anteriores se resumen
+        # en episodios (red: en otro hilo). Luego el saludo puede recordarlos.
+        self._pintar_recuerdo()
+        self.en_fondo(casper.consolidar_memoria, lambda r: self._pintar_recuerdo())
+
+    def _pintar_recuerdo(self):
+        hoy = date.today()
+        self.lbl_recuerdo.config(text=recuerdo_de_sesion(memoria.ultimo_episodio(hoy), hoy))
 
     # -- hilos: tkinter solo se toca desde su propio hilo --
     def en_fondo(self, trabajo, al_terminar):
@@ -559,6 +586,8 @@ class Cara:
         self.lienzo_avatar.bind("<Button-1>", lambda e: self._menu_formas(e))
         self.lbl_saludo = tk.Label(v, bg=d.NEGRO, fg=d.BLANCO, font=self.F("titulo", 24))
         self.lbl_saludo.pack()
+        self.lbl_recuerdo = tk.Label(v, bg=d.NEGRO, fg=d.PLATA, font=self.F("texto", 11))
+        self.lbl_recuerdo.pack()
         self.lbl_reloj = tk.Label(v, bg=d.NEGRO, fg=d.PLATA, font=self.F("indicador", 12))
         self.lbl_reloj.pack(pady=(2, 0))
         self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9))

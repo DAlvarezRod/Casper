@@ -5,13 +5,25 @@
 # - historial: los últimos turnos de la conversación. Es memoria de corto
 #   plazo: el cerebro la ve para entender "cuantos años tengo" después de
 #   "nací en 2007", pero no pretende ser un diario permanente.
+# Fase 16, memoria que aprende (dos tablas más):
+# - episodios: un resumen por día de lo que hablamos, hecho por el cerebro
+#   al primer arranque del día siguiente. Es lo que Casper recuerda de los
+#   días pasados: un resumen, no la transcripción.
+# - preferencias: lo que aprendió de David (tono, rutinas, gustos). Lista
+#   explícita: David la ve con «qué has aprendido de mí» y la borra con
+#   «olvida <n>». Los hechos que David guardó a mano mandan sobre ellas.
 # SQLite es de la librería estándar: un archivo, sin servidor, sin claves.
 import os
+import re
 import sqlite3
-from datetime import datetime
+import unicodedata
+from datetime import date, datetime, timedelta
 
 DB_PATH = "casper.db"
-MAX_TURNOS = 100  # el historial se poda: recordar todo, siempre, no escala
+# El historial se poda: recordar todo, siempre, no escala. 400 filas (200
+# intercambios) para que un día largo llegue entero al resumen del día
+# siguiente; con 100, una tarde de conversación perdía su principio.
+MAX_TURNOS = 400
 
 
 def _conectar():
@@ -23,6 +35,17 @@ def _conectar():
         "CREATE TABLE IF NOT EXISTS historial ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, rol TEXT NOT NULL, "
         "texto TEXT NOT NULL, creado TEXT NOT NULL)")
+    # hasta_id: el último turno del historial que cubre el resumen. Si ese
+    # día hubo turnos después (resumen forzado a mitad de día), está pendiente.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS episodios ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL UNIQUE, "
+        "resumen TEXT NOT NULL, temas TEXT NOT NULL, cierre TEXT NOT NULL, "
+        "hasta_id INTEGER NOT NULL, creado TEXT NOT NULL)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS preferencias ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, texto TEXT NOT NULL, "
+        "origen TEXT NOT NULL, creado TEXT NOT NULL)")
     return conn
 
 
@@ -94,11 +117,301 @@ def obtener_historial(n=10):
 
 
 def limpiar_memoria():
-    # Borra hechos e historial. No hay papelera: pregúntale al usuario antes.
+    # Borra toda la memoria. No hay papelera: pregúntale al usuario antes.
     conn = _conectar()
     try:
-        conn.execute("DELETE FROM hechos")
-        conn.execute("DELETE FROM historial")
+        for tabla in ("hechos", "historial", "episodios", "preferencias"):
+            conn.execute(f"DELETE FROM {tabla}")
         conn.commit()
     finally:
         conn.close()
+
+
+# --- Fase 16: episodios (qué pasó cada día) ---
+
+MAX_EPISODIOS_CONTEXTO = 5      # episodios que entran al prompt, como mucho
+MAX_CARACTERES_EPISODIOS = 1800  # y su tope de texto, sumados
+MAX_RESUMEN = 350               # un resumen largo se corta en el prompt
+EPISODIOS_RECIENTES = 3          # los más nuevos entran siempre (si caben)
+EPISODIOS_EN_LISTA = 7          # los que muestra «qué has aprendido de mí»
+DIAS = ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo")
+MESES = ("enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+         "septiembre", "octubre", "noviembre", "diciembre")
+
+
+def _plano(texto):
+    # Minúsculas y sin tildes: para comparar, nunca para mostrar.
+    texto = unicodedata.normalize("NFD", (texto or "").lower())
+    return "".join(c for c in texto if not unicodedata.combining(c))
+
+
+def dias_pendientes(hoy, incluir_hoy=False):
+    # {fecha: [(id, rol, texto)]} de los días con turnos que ningún episodio
+    # cubre todavía. Hoy solo si se fuerza: el día aún no ha terminado.
+    conn = _conectar()
+    try:
+        dias = conn.execute("SELECT substr(creado, 1, 10) AS d, MAX(id) FROM historial "
+                            "GROUP BY d ORDER BY d").fetchall()
+        cubiertos = dict(conn.execute("SELECT fecha, hasta_id FROM episodios").fetchall())
+        limite = hoy.isoformat()
+        pendientes = {}
+        for d, ultimo in dias:
+            if (d < limite or (incluir_hoy and d == limite)) and ultimo > cubiertos.get(d, 0):
+                pendientes[d] = conn.execute(
+                    "SELECT id, rol, texto FROM historial WHERE substr(creado, 1, 10) = ? "
+                    "ORDER BY id", (d,)).fetchall()
+        return pendientes
+    finally:
+        conn.close()
+
+
+def guardar_episodio(fecha, resumen, temas, cierre, hasta_id):
+    # Un episodio por día: resumir otra vez el mismo día lo reemplaza.
+    conn = _conectar()
+    try:
+        conn.execute("INSERT OR REPLACE INTO episodios (fecha, resumen, temas, cierre, hasta_id, "
+                     "creado) VALUES (?, ?, ?, ?, ?, ?)",
+                     (fecha, resumen, ", ".join(temas), cierre, hasta_id, _ahora()))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def listar_episodios():
+    # [(id, fecha, resumen, temas, cierre)], del más viejo al más nuevo.
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT id, fecha, resumen, temas, cierre FROM episodios "
+                            "ORDER BY fecha").fetchall()
+    finally:
+        conn.close()
+
+
+def borrar_episodio(eid):
+    # Olvidar un día es olvidarlo entero: también sus turnos, o el próximo
+    # arranque lo volvería a resumir.
+    conn = _conectar()
+    try:
+        fila = conn.execute("SELECT fecha FROM episodios WHERE id = ?", (eid,)).fetchone()
+        if fila:
+            conn.execute("DELETE FROM episodios WHERE id = ?", (eid,))
+            conn.execute("DELETE FROM historial WHERE substr(creado, 1, 10) = ?", fila)
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def ultimo_episodio(hoy):
+    # El episodio más reciente ANTERIOR a hoy (fecha, resumen, temas, cierre), o None.
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT fecha, resumen, temas, cierre FROM episodios WHERE fecha < ? "
+                            "ORDER BY fecha DESC LIMIT 1", (hoy.isoformat(),)).fetchone()
+    finally:
+        conn.close()
+
+
+def leer_resumen(texto):
+    # La respuesta del cerebro al resumir un día, en el formato que se le
+    # pide (ver main._resumir_dia). Devuelve None si no trae RESUMEN: un
+    # resumen vacío o con otro formato no se guarda, se reintenta otro día.
+    datos = {"resumen": [], "temas": [], "cierre": [], "preferencias": []}
+    actual = None
+    for linea in (texto or "").splitlines():
+        linea = linea.strip()
+        # Gemini a veces lo marca en negrita: «**RESUMEN:**» o «**RESUMEN**:».
+        clave = re.match(r"^\**(RESUMEN|TEMAS|CIERRE|PREFERENCIAS)\**\s*:\s*\**\s*(.*)$", linea, re.I)
+        if clave:
+            actual, linea = clave.group(1).lower(), clave.group(2).strip()
+        if not actual or not linea:
+            continue
+        if actual == "temas":
+            datos["temas"] += [t.strip(" .") for t in linea.split(",") if t.strip(" .")]
+        elif actual == "preferencias":
+            linea = linea.lstrip("-•* ").strip()
+            if linea and _plano(linea).strip(" .") not in ("ninguna", "ninguno", "no hay"):
+                datos["preferencias"].append(linea)
+        else:
+            datos[actual].append(linea)
+    resumen = " ".join(datos["resumen"]).strip()
+    if not resumen:
+        return None
+    return {"resumen": resumen, "temas": datos["temas"][:5],
+            "cierre": " ".join(datos["cierre"]).strip().rstrip("."),
+            "preferencias": datos["preferencias"]}
+
+
+def consolidar(resumir, hoy=None, incluir_hoy=False):
+    # Un episodio por día pendiente: UNA llamada al cerebro por día, nunca
+    # por turno. resumir(fecha, turnos, hechos, preferencias) -> texto; la
+    # pone main (es la que habla con el cerebro). Si falla (sin red), la
+    # excepción sube: los días ya resumidos quedan, los demás esperan al
+    # próximo arranque. Devuelve las fechas resumidas.
+    hoy = hoy or date.today()
+    hechas = []
+    for fecha, turnos in dias_pendientes(hoy, incluir_hoy).items():
+        datos = leer_resumen(resumir(fecha, [(rol, t) for _, rol, t in turnos],
+                                     [t for _, t in listar_hechos()],
+                                     [t for _, t in listar_preferencias()]))
+        if datos is None:
+            continue
+        guardar_episodio(fecha, datos["resumen"], datos["temas"], datos["cierre"], turnos[-1][0])
+        for p in datos["preferencias"]:
+            guardar_preferencia(p, f"episodio {fecha}")
+        hechas.append(fecha)
+    return hechas
+
+
+# --- Fase 16: preferencias aprendidas (visibles, nunca silenciosas) ---
+
+def guardar_preferencia(texto, origen):
+    # Devuelve el id, o None si no se guarda: repetida, o ya dicha por un
+    # hecho (lo que David guardó a mano no se duplica como "aprendido").
+    texto = (texto or "").strip()
+    clave = _plano(texto).strip(" .")
+    if not clave:
+        return None
+    ya = [_plano(t).strip(" .") for _, t in listar_preferencias() + listar_hechos()]
+    if any(clave == y or (len(y) > 10 and y in clave) or (len(clave) > 10 and clave in y)
+           for y in ya):
+        return None
+    conn = _conectar()
+    try:
+        cur = conn.execute("INSERT INTO preferencias (texto, origen, creado) VALUES (?, ?, ?)",
+                           (texto, origen, _ahora()))
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def listar_preferencias():
+    # [(id, texto)] en orden de creación.
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT id, texto FROM preferencias ORDER BY id").fetchall()
+    finally:
+        conn.close()
+
+
+def _borrar(tabla, fila_id):
+    conn = _conectar()
+    try:
+        conn.execute(f"DELETE FROM {tabla} WHERE id = ?", (fila_id,))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+# --- «¿Qué has aprendido de mí?» y «olvida <n>»: una sola numeración ---
+# Hechos primero, luego preferencias, luego los episodios recientes. Con
+# solo hechos, los números son los de siempre: «olvida 2» no cambia.
+
+def aprendido():
+    # [(tipo, id, texto)] en el orden en que se muestran y se numeran.
+    episodios = list(reversed(listar_episodios()))[:EPISODIOS_EN_LISTA]
+    return ([("hecho", i, t) for i, t in listar_hechos()]
+            + [("preferencia", i, t) for i, t in listar_preferencias()]
+            + [("episodio", e[0], f"{e[1]}: {e[2]}") for e in episodios])
+
+
+def olvidar(numero):
+    # Borra el elemento número <numero> de aprendido(). Devuelve (tipo, texto) o None.
+    try:
+        tipo, fila_id, texto = aprendido()[int(numero) - 1]
+    except (ValueError, IndexError):
+        return None
+    if int(numero) < 1:
+        return None
+    if tipo == "episodio":
+        borrar_episodio(fila_id)
+    else:
+        _borrar("hechos" if tipo == "hecho" else "preferencias", fila_id)
+    return tipo, texto
+
+
+# --- Contexto para el cerebro: acotado, relevante y reciente ---
+
+_VACIAS = {"que", "para", "como", "esto", "este", "esta", "pero", "cuando", "donde", "sobre",
+           "hablamos", "hablar", "hablando", "dijiste", "dije", "recuerdas", "acuerdas", "ayer",
+           "anteayer", "antier", "casper", "david", "tengo", "tienes", "hace", "dias", "algo",
+           "todo", "nada", "porque", "entonces", "bueno", "hola", "gracias", "quiero", "puedes",
+           "estuvimos", "estabamos", "habiamos", "sabes", "dime", "cual", "quien", "pasado"}
+_NUMEROS = {"un": 1, "una": 1, "dos": 2, "tres": 3, "cuatro": 4, "cinco": 5, "seis": 6, "siete": 7}
+
+
+def _raices(texto):
+    # Palabras con contenido, recortadas a 6 letras: «proyecto» y «proyectos»
+    # cuentan como la misma. Sin dependencias: los embeddings son opción futura.
+    return {p[:6] for p in re.findall(r"[a-z0-9]+", _plano(texto))
+            if len(p) >= 4 and p not in _VACIAS}
+
+
+def fechas_pedidas(mensaje, hoy):
+    # Días que el mensaje nombra («ayer», «anteayer», «hace 3 días»,
+    # «el lunes», «el 9 de diciembre»), como fechas ISO. Pura.
+    m = _plano(mensaje)
+    fechas = []
+    if re.search(r"\b(?:anteayer|antier)\b", m):
+        fechas.append(hoy - timedelta(days=2))
+    if re.search(r"\bayer\b", m):
+        fechas.append(hoy - timedelta(days=1))
+    for n in re.findall(r"\bhace (\d+|un|una|dos|tres|cuatro|cinco|seis|siete) dias?\b", m):
+        fechas.append(hoy - timedelta(days=int(_NUMEROS.get(n, n))))
+    for dia in re.findall(r"\bel (lunes|martes|miercoles|jueves|viernes|sabado|domingo)\b", m):
+        atras = (hoy.weekday() - [_plano(d) for d in DIAS].index(dia)) % 7 or 7
+        fechas.append(hoy - timedelta(days=atras))
+    for d, mes in re.findall(r"\b(\d{1,2}) de (" + "|".join(MESES) + r")\b", m):
+        try:
+            f = date(hoy.year, MESES.index(mes) + 1, int(d))
+        except ValueError:
+            continue
+        fechas.append(f if f <= hoy else f.replace(year=hoy.year - 1))
+    return list(dict.fromkeys(f.isoformat() for f in fechas))
+
+
+def _fecha_legible(fecha):
+    f = date.fromisoformat(fecha)
+    return f"{DIAS[f.weekday()]} {f.day} de {MESES[f.month - 1]} de {f.year}"
+
+
+def episodios_para(mensaje, hoy):
+    # Líneas para el prompt: los días que el mensaje nombra, los relevantes
+    # por palabras y los más recientes, sin pasar de MAX_EPISODIOS_CONTEXTO
+    # ni de MAX_CARACTERES_EPISODIOS. Un día nombrado sin episodio se dice
+    # explícitamente, para que el cerebro no invente la conversación.
+    episodios = listar_episodios()
+    por_fecha = {e[1]: e for e in episodios}
+    pedidas = [f for f in fechas_pedidas(mensaje, hoy) if f < hoy.isoformat()]
+    palabras = _raices(mensaje)
+    puntos = sorted(((len(palabras & _raices(e[2] + " " + e[3])), e[1]) for e in episodios),
+                    reverse=True)
+    relevantes = [f for p, f in puntos if p > 0][:EPISODIOS_RECIENTES]
+    recientes = [e[1] for e in reversed(episodios)][:EPISODIOS_RECIENTES]
+    elegidas, usados = [], 0
+    for fecha in dict.fromkeys(pedidas + relevantes + recientes):
+        if len(elegidas) >= MAX_EPISODIOS_CONTEXTO:
+            break
+        if fecha in por_fecha:
+            _, _, resumen, temas, _ = por_fecha[fecha]
+            if len(resumen) > MAX_RESUMEN:
+                resumen = resumen[:MAX_RESUMEN].rsplit(" ", 1)[0] + "…"
+            linea = f"{_fecha_legible(fecha)} ({fecha}): {resumen}" + (f" [temas: {temas}]" if temas else "")
+        else:
+            linea = (f"{_fecha_legible(fecha)} ({fecha}): NO HAY EPISODIO de ese día. Si David "
+                     "pregunta por él, dile que no lo tienes; no inventes la conversación.")
+        if usados + len(linea) > MAX_CARACTERES_EPISODIOS:
+            continue
+        elegidas.append((fecha, linea))
+        usados += len(linea)
+    return [linea for _, linea in sorted(elegidas)]
+
+
+MAX_PREFERENCIAS_CONTEXTO = 20
+
+
+def contexto_aprendido(mensaje, hoy=None):
+    # Lo que la Fase 16 añade al contexto del cerebro. Vacío = el de siempre.
+    hoy = hoy or date.today()
+    return {"preferencias": [t for _, t in listar_preferencias()][-MAX_PREFERENCIAS_CONTEXTO:],
+            "episodios": episodios_para(mensaje, hoy)}
