@@ -412,6 +412,7 @@ class Cara:
 
     # -- bucles --
     def _tick(self):
+        inicio_tick = time.perf_counter()
         while not self.cola.empty():
             self.cola.get_nowait()()
         ahora = time.perf_counter()
@@ -431,7 +432,12 @@ class Cara:
             fps = d.FPS_REDUCIDO
         else:
             fps = d.FPS_REPOSO if self.estado == "reposo" and not self.ocupado else d.FPS
-        self.root.after(int(1000 / fps), self._tick)
+        if self.vista_vivo.winfo_ismapped():
+            fps = max(fps, vivo.fps_objetivo())  # Ronda 3: la vista en vivo marca el ritmo
+        # El intervalo descuenta lo que tardó este tick (~5 ms): si no, 30 fps
+        # pedidos daban 26 reales.
+        gastado = (time.perf_counter() - inicio_tick) * 1000
+        self.root.after(max(1, int(1000 / fps - gastado)), self._tick)
 
     def _tick_lento(self):
         # Una vez por segundo: reloj, red, indicadores de privacidad.
@@ -479,14 +485,26 @@ class Cara:
         if not self.vista_vivo.winfo_ismapped():
             self._ir_al_chat()
             self.vista_vivo.pack(fill="x", padx=12, pady=(0, 6), before=self.lienzo_chat)
-        if imagen is self._vista_imagen:
+        # Ronda 3: solo se pinta si cambió el fotograma o los landmarks (que se
+        # interpolan entre pasadas del modelo).
+        if imagen is self._vista_imagen and marcas is self._vista_marcas:
             return
         from PIL import ImageTk
         ancho = max(160, self.centro.winfo_width() - 24)
         alto = max(120, int(self.vistas["inicio"].winfo_height() * 0.55))
-        self._vista_imagen = imagen
-        self._foto_vivo = ImageTk.PhotoImage(vivo.dibujar_hud(fuente, imagen, marcas, (ancho, alto)))
-        self.vista_vivo.config(image=self._foto_vivo)  # referencia viva: si no, tk la borra
+        nueva = imagen is not self._vista_imagen
+        self._vista_imagen, self._vista_marcas = imagen, marcas
+        cuadro = vivo.dibujar_hud(fuente, imagen, marcas, (ancho, alto))
+        foto = self._foto_vivo
+        if foto is not None and (foto.width(), foto.height()) == cuadro.size:
+            foto.paste(cuadro)  # reutilizar el PhotoImage: sin crear ni reconfigurar nada
+        else:
+            self._foto_vivo = ImageTk.PhotoImage(cuadro)
+            self.vista_vivo.config(image=self._foto_vivo)  # referencia viva: si no, tk la borra
+        if nueva:
+            # Solo cuentan los fotogramas nuevos en pantalla, no los repintados
+            # que solo mueven landmarks: el fps de la vista nunca supera al real.
+            vivo.marcar_vista(fuente)
 
     def alternar_vista_vivo(self):
         self.prefs = preferencias.guardar(vista_vivo=not self.prefs["vista_vivo"])
@@ -755,6 +773,7 @@ class Cara:
                                    highlightbackground=d.ROJO_VIVO, cursor="hand2")
         self.vista_vivo.bind("<Button-1>", lambda e: self.alternar_vista_vivo())
         self._foto_vivo, self._vista_imagen, self._habia_vivo = None, None, False
+        self._vista_marcas = None
         self.flotante = None
         # Aviso de recordatorio: aparece aquí (y en el compacto) cuando suena.
         self.aviso_lbl = tk.Label(v, bg=d.GRAFITO, fg=d.BLANCO, font=self.F("texto", 10),

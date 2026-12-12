@@ -26,6 +26,7 @@ import re
 import threading
 import time
 import urllib.request
+from collections import deque, namedtuple
 
 import diseno
 import memoria
@@ -35,7 +36,87 @@ from web import WebError
 FUENTES = ("camara", "pantalla")
 NOMBRE = {"camara": "cámara", "pantalla": "pantalla"}
 INDICADOR = {"camara": "CAM", "pantalla": "PANT"}
-FPS = {"camara": 8, "pantalla": 1}
+# Ronda 3: captura y percepción van desacopladas. La cámara se lee (y se
+# muestra) a CASPER_VIVO_FPS; los modelos corren a su ritmo sobre el último
+# fotograma. La pantalla sigue a 1 fps (capturarla cuesta y casi no cambia).
+FPS_PERCEPCION = {"camara": 10, "pantalla": 1}
+FPS_POR_DEFECTO = 30
+
+
+def fps_objetivo():
+    # fps de captura y vista de la cámara. Configurable (CASPER_VIVO_FPS); 30
+    # es lo que entrega la webcam de David (medido: 30,3 fps a 640x480).
+    try:
+        return min(60.0, max(5.0, float(os.environ.get("CASPER_VIVO_FPS", FPS_POR_DEFECTO))))
+    except ValueError:
+        return float(FPS_POR_DEFECTO)
+
+
+def fps_captura(fuente):
+    return fps_objetivo() if fuente == "camara" else 1.0
+
+
+class Medidor:
+    # fps REALES (no prometidos) en una ventana deslizante de marcas de tiempo.
+    def __init__(self, ventana=2.0):
+        self.ventana = ventana
+        self.marcas = deque()
+
+    def marcar(self, t):
+        self.marcas.append(t)
+        while self.marcas and t - self.marcas[0] > self.ventana:
+            self.marcas.popleft()
+
+    def fps(self, ahora=None):
+        marcas = list(self.marcas)
+        if len(marcas) < 2 or (ahora is not None and ahora - marcas[-1] > self.ventana):
+            return 0.0  # pocas marcas, o la fuente se quedó callada
+        return (len(marcas) - 1) / (marcas[-1] - marcas[0]) if marcas[-1] > marcas[0] else 0.0
+
+
+def nota_fps(fuente, objetivo, captura, percepcion, vista):
+    # Lo que el panel CONTEXTO dice de la fluidez, con los fps medidos. Pura.
+    texto = (f"vista {vista:.0f} fps · captura {captura:.0f} fps · percepción "
+             f"{percepcion:.0f} fps (objetivo {objetivo:.0f})")
+    if fuente != "camara":
+        return texto
+    if 0 < captura < 0.8 * objetivo:
+        return (texto + f"\nla cámara no da más de {captura:.0f} fps (poca luz o el límite del "
+                "dispositivo): lo que ves es lo que entrega")
+    if 0 < vista < 0.8 * min(objetivo, captura or objetivo):
+        return texto + "\nla vista va por detrás de la cámara: el equipo está ocupado"
+    return texto
+
+
+Punto = namedtuple("Punto", "x y")
+
+
+def _mezclar(ant, act, a):
+    if not ant or not act or len(ant) != len(act):
+        return act
+    return [Punto(p.x + (q.x - p.x) * a, p.y + (q.y - p.y) * a) for p, q in zip(ant, act)]
+
+
+def interpolar(ant, act, t_ant, t_act, ahora):
+    # Landmarks entre dos pasadas de modelo: de la anterior a la última en medio
+    # intervalo (≈50 ms a 10 fps), y luego la última tal cual. El esqueleto se
+    # mueve suave a los fps de la vista sin esperar al modelo. Pura.
+    if not ant or not act or t_ant is None or t_act is None or t_act <= t_ant:
+        return act
+    a = (ahora - t_act) / ((t_act - t_ant) * 0.5)
+    if a >= 1:
+        return act
+    a = max(0.0, a)
+    mezcla = {}
+    for capa, valor in act.items():
+        previo = ant.get(capa)
+        if capa == "pose":
+            mezcla[capa] = _mezclar(previo, valor, a)
+        elif previo and valor and len(previo) == len(valor):
+            mezcla[capa] = [_mezclar(p, q, a) for p, q in zip(previo, valor)]
+        else:
+            mezcla[capa] = valor
+    return mezcla
 LADO_LOCAL = 96            # px de la miniatura gris con la que se compara: barata y suficiente
 UMBRAL_CAMBIO = 0.06       # diferencia media (0..1) desde la última mirada que cuenta como cambio
 UMBRAL_MOVIMIENTO = 0.02   # entre dos fotogramas seguidos: David se está moviendo
@@ -79,10 +160,15 @@ class Sesion:
         self.desde = time.strftime("%H:%M")  # hora de reloj, para la cara
         self.parada = threading.Event()
         self.fotograma = None         # el último, solo en memoria; se sobrescribe
-        # Ronda 2: el último fotograma con sus landmarks, juntos (una sola
-        # asignación: la cara lo lee desde otro hilo) y un contador de cuadros.
-        self.cuadro = None            # (imagen, marcas) — marcas: {"pose", "manos", "rostro"}
-        self.n = 0
+        # Ronda 3: landmarks de las dos últimas pasadas de modelo (para
+        # interpolar) con su tiempo, y fps medidos de captura, percepción y vista.
+        self.marcas, self.t_marcas = {}, None      # {"pose", "manos", "rostro"}
+        self.marcas_ant, self.t_ant = None, None
+        self.n = 0                    # pasadas de percepción
+        self.n_captura = 0            # fotogramas del hilo de captura
+        self.ultima_percibida = None
+        self.medidor_captura, self.medidor_percepcion, self.medidor_vista = (
+            Medidor(), Medidor(), Medidor())
         self.anterior = None          # miniatura del fotograma anterior (movimiento)
         self.referencia = None        # miniatura de la última mirada a la nube (cambio)
         self.percepcion = {"presente": None, "mano_levantada": False,
@@ -186,7 +272,11 @@ def paso(sesion, imagen, ahora, pose=None, percibir=None):
     # landmarks de MediaPipe (pose(imagen, ahora) -> solo la pose, o None si
     # no hay MediaPipe). Devuelve los avisos que generó este paso.
     actual = miniatura(imagen)
-    sesion.fotograma = imagen
+    if sesion.n_captura == 0:
+        # Sin hilo de captura (pruebas) el paso trae el fotograma; con él, no se
+        # pisa: el de captura ya va por uno más nuevo y la vista no retrocede.
+        sesion.fotograma = imagen
+    sesion.medidor_percepcion.marcar(ahora)
     sesion.percepcion["movimiento"] = diferencia(sesion.anterior, actual)
     sesion.percepcion["cambio"] = diferencia(sesion.referencia, actual)
     sesion.anterior = actual
@@ -195,7 +285,9 @@ def paso(sesion, imagen, ahora, pose=None, percibir=None):
     if percibir or pose:
         sesion.percepcion["presente"] = bool(marcas.get("pose") or marcas.get("rostro"))
         sesion.percepcion["mano_levantada"] = mano_levantada(marcas.get("pose"))
-    sesion.cuadro, sesion.n = (imagen, marcas), sesion.n + 1
+        sesion.marcas_ant, sesion.t_ant = sesion.marcas, sesion.t_marcas
+        sesion.marcas, sesion.t_marcas = marcas, ahora
+    sesion.n += 1
     if not debe_mirar(ahora, sesion):
         return []
     sesion.ultimo_envio, sesion.referencia = ahora, actual
@@ -348,9 +440,12 @@ HUD_COLOR = {"pose": diseno.BLANCO, "manos": diseno.ROJO_VIVO, "rostro": diseno.
 def dibujar_hud(fuente, imagen, marcas, tam):
     # La imagen ajustada a tam (ancho, alto) con los landmarks encima, estilo
     # HUD de OBSIDIAN: blanco la pose, rojo las manos, plata el rostro.
-    from PIL import ImageDraw
-    vista = imagen.convert("RGB")
-    vista.thumbnail(tam)
+    from PIL import Image, ImageDraw
+    # Un solo resize por fotograma, bilineal (thumbnail costaba 2,8 ms; esto
+    # ~1,5), y los landmarks se dibujan una vez sobre la imagen ya ajustada.
+    escala = min(tam[0] / imagen.width, tam[1] / imagen.height)
+    vista = imagen.convert("RGB").resize((max(1, round(imagen.width * escala)),
+                                          max(1, round(imagen.height * escala))), Image.BILINEAR)
     capas = que_dibujar(fuente, marcas)
     if not capas:
         return vista
@@ -374,25 +469,36 @@ def dibujar_hud(fuente, imagen, marcas, tam):
     return vista
 
 
-def contenido_vista(mostrar):
+def contenido_vista(mostrar, ahora=None):
     # Qué enseña la vista en vivo del chat: None (sin sesión o desactivada) o
-    # (fuente, imagen, marcas) del último cuadro. Con las dos sesiones, la
-    # cámara (es la que lleva HUD). Pura sobre el estado de las sesiones.
+    # (fuente, imagen, marcas): el fotograma MÁS RECIENTE de la captura con los
+    # landmarks interpolados a este instante. Con las dos sesiones, la cámara
+    # (es la que lleva HUD). Pura sobre el estado de las sesiones.
     if not mostrar:
         return None
+    ahora = time.monotonic() if ahora is None else ahora
     for fuente in FUENTES:
         s = sesiones.get(fuente)
-        if s is not None and s.cuadro is not None:
-            return (fuente,) + s.cuadro
+        if s is not None and s.fotograma is not None:
+            return fuente, s.fotograma, interpolar(s.marcas_ant, s.marcas, s.t_ant, s.t_marcas, ahora)
     return None
 
 
+def marcar_vista(fuente):
+    # La cara avisa de cada cuadro que pinta: así se miden los fps de la vista.
+    s = sesiones.get(fuente)
+    if s is not None:
+        s.medidor_vista.marcar(time.monotonic())
+
+
 def _bucle(sesion):
-    pose = _percepcion_local() if sesion.fuente == "camara" else None
-    sesion.sin_pose = sesion.fuente == "camara" and pose is None
-    intervalo = 1.0 / FPS[sesion.fuente]
+    # Hilo de CAPTURA: lee al ritmo de la fuente (hasta fps_captura) y solo
+    # espera lo que sobra del intervalo. Antes leía, corría los modelos y
+    # además esperaba 1/8 s fijo: 6,6 fps reales con una cámara de 30.
+    intervalo = 1.0 / fps_captura(sesion.fuente)
     try:
         while not sesion.parada.is_set():
+            inicio = time.monotonic()
             try:
                 imagen = sesion.lector.leer()
             except Exception as e:
@@ -400,17 +506,36 @@ def _bucle(sesion):
                     parar([sesion.fuente])
                     al_avisar(f"Dejé de ver la {NOMBRE[sesion.fuente]}: {e}")
                 return
-            for aviso in paso(sesion, imagen, time.monotonic(), percibir=pose):
-                al_avisar(aviso)
-            sesion.parada.wait(intervalo)
+            sesion.fotograma, sesion.n_captura = imagen, sesion.n_captura + 1
+            sesion.medidor_captura.marcar(time.monotonic())
+            sesion.parada.wait(max(0.0, intervalo - (time.monotonic() - inicio)))
     finally:
         sesion.lector.cerrar()  # la cámara se suelta en cuanto se para
-        if pose is not None:
-            pose.cerrar()
+
+
+def _bucle_percepcion(sesion):
+    # Hilo de PERCEPCIÓN: modelos, movimiento y alertas sobre el último
+    # fotograma, a su ritmo (FPS_PERCEPCION). Nunca frena a la imagen.
+    percibir = _percepcion_local() if sesion.fuente == "camara" else None
+    sesion.sin_pose = sesion.fuente == "camara" and percibir is None
+    intervalo = 1.0 / FPS_PERCEPCION[sesion.fuente]
+    try:
+        while not sesion.parada.is_set():
+            inicio = time.monotonic()
+            imagen = sesion.fotograma
+            if imagen is not None and imagen is not sesion.ultima_percibida:
+                sesion.ultima_percibida = imagen
+                for aviso in paso(sesion, imagen, inicio, percibir=percibir):
+                    al_avisar(aviso)
+            sesion.parada.wait(max(0.005, intervalo - (time.monotonic() - inicio)))
+    finally:
+        if percibir is not None:
+            percibir.cerrar()
 
 
 def _lanzar(sesion):
-    threading.Thread(target=_bucle, args=(sesion,), daemon=True).start()
+    for bucle in (_bucle, _bucle_percepcion):
+        threading.Thread(target=bucle, args=(sesion,), daemon=True).start()
 
 
 # --- Sesiones: arrancar, parar, consultar ---
@@ -568,7 +693,11 @@ def estado_panel():
         s = sesiones[f]
         mirada = (f"{s.ultima_mirada[0]}  {s.ultima_mirada[1][:140]}" if s.ultima_mirada
                   else "ninguno aún (solo percepción local)")
+        ahora = time.monotonic()
+        fps = nota_fps(f, fps_captura(f), s.medidor_captura.fps(ahora),
+                       s.medidor_percepcion.fps(ahora), s.medidor_vista.fps(ahora))
         bloques.append(f"{NOMBRE[f].upper()}  desde {s.desde} ({transcurrido(f)})\n"
+                       f"fps     {fps}\n"
                        f"local   {describir_percepcion(f)}\n"
                        f"último análisis  {mirada}"
                        + (f"\navisos  {'; '.join(s.alertas)}" if s.alertas else ""))

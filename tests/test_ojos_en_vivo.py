@@ -360,3 +360,85 @@ def test_percepcion_con_manos_y_rostro_da_presencia():
 ])
 def test_cuando_aparece_el_avatar_flotante(pantalla, al_frente, mini, visible):
     assert cara.ver_flotante(pantalla, al_frente, mini) is visible
+
+
+# --- Ronda 3: fluidez (desacople, interpolación, fps medidos) ---
+
+def test_fps_configurable_con_valor_fluido_por_defecto(monkeypatch):
+    assert vivo.fps_objetivo() == 30
+    monkeypatch.setenv("CASPER_VIVO_FPS", "24")
+    assert vivo.fps_objetivo() == 24 and vivo.fps_captura("camara") == 24
+    assert vivo.fps_captura("pantalla") == 1          # la pantalla no cambia
+    monkeypatch.setenv("CASPER_VIVO_FPS", "500")
+    assert vivo.fps_objetivo() == 60                   # con tope
+    monkeypatch.setenv("CASPER_VIVO_FPS", "rapido")
+    assert vivo.fps_objetivo() == 30
+
+
+def test_medidor_da_fps_reales_y_cero_si_la_fuente_se_calla():
+    m = vivo.Medidor(ventana=2.0)
+    assert m.fps() == 0.0
+    for i in range(31):
+        m.marcar(10 + i / 30)                          # 30 marcas por segundo
+    assert round(m.fps(11.0)) == 30
+    assert m.fps(20.0) == 0.0                          # nada desde hace 9 s: no se inventa
+    lento = vivo.Medidor()
+    for i in range(11):
+        lento.marcar(i / 10)
+    assert round(lento.fps(1.0)) == 10
+
+
+def test_nota_de_fps_honesta():
+    assert vivo.nota_fps("camara", 30, 29.6, 10, 28.4) == \
+        "vista 28 fps · captura 30 fps · percepción 10 fps (objetivo 30)"
+    poca_luz = vivo.nota_fps("camara", 30, 14.8, 10, 14.5)
+    assert "la cámara no da más de 15 fps (poca luz o el límite del dispositivo)" in poca_luz
+    lenta = vivo.nota_fps("camara", 30, 30, 10, 12)
+    assert "la vista va por detrás de la cámara" in lenta
+    assert "\n" not in vivo.nota_fps("pantalla", 1, 1, 1, 1)
+
+
+def test_interpolacion_entre_pasadas_del_modelo():
+    ant = {"pose": [_P(0.0, 0.0)] * 33, "manos": [[_P(0.2, 0.2)] * 21], "rostro": []}
+    act = {"pose": [_P(1.0, 0.5)] * 33, "manos": [[_P(0.4, 0.4)] * 21], "rostro": []}
+    # Pasadas a t=0,0 y t=0,1: la mezcla dura medio intervalo (0,05 s).
+    medio = vivo.interpolar(ant, act, 0.0, 0.1, 0.125)
+    assert medio["pose"][0] == pytest.approx((0.5, 0.25))
+    assert medio["manos"][0][0] == pytest.approx((0.3, 0.3))
+    assert vivo.interpolar(ant, act, 0.0, 0.1, 0.1)["pose"][0] == (0.0, 0.0)   # recién llegada
+    assert vivo.interpolar(ant, act, 0.0, 0.1, 0.2) is act                      # ya la última
+    assert vivo.interpolar(None, act, None, 0.1, 0.12) is act                   # primera pasada
+    cambia = dict(act, manos=[[_P(0.4, 0.4)] * 21] * 2)                         # apareció otra mano
+    assert vivo.interpolar(ant, cambia, 0.0, 0.1, 0.125)["manos"] is cambia["manos"]
+
+
+def test_desacople_la_imagen_no_espera_al_modelo(lectores):
+    main.process_message("mirame en vivo")
+    s = vivo.sesiones["camara"]
+    viejo, nuevo = _imagen((10, 10, 10)), _imagen((200, 200, 200))
+    marcas = {"pose": _pose()}
+    # El hilo de captura ya entregó un fotograma más nuevo que el que el modelo procesa.
+    s.fotograma, s.n_captura = nuevo, 5
+    vivo.paso(s, viejo, 1.0, percibir=lambda img, t: marcas)
+    assert s.fotograma is nuevo                        # la percepción no hace retroceder la vista
+    fuente, imagen, dibujo = vivo.contenido_vista(True, ahora=1.5)
+    assert imagen is nuevo and dibujo is marcas        # imagen fresca + últimos landmarks
+
+
+def test_el_hilo_de_captura_no_corre_modelos_y_mide_fps(lectores, monkeypatch):
+    main.process_message("mirame en vivo")
+    s = vivo.sesiones["camara"]
+    leidos = []
+
+    class Contador(_Lector):
+        def leer(self):
+            leidos.append(1)
+            if len(leidos) == 5:
+                s.parada.set()                         # parar tras 5 fotogramas
+            return _imagen()
+    s.lector = Contador()
+    monkeypatch.setattr(vivo, "paso", lambda *a, **k: pytest.fail("la captura no percibe"))
+    monkeypatch.setenv("CASPER_VIVO_FPS", "60")
+    vivo._bucle(s)
+    assert s.n_captura == 5 and len(s.medidor_captura.marcas) == 5
+    assert s.n == 0                                    # ninguna pasada de modelo en este hilo
