@@ -32,6 +32,8 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
       - name: Instalar dependencias
-        run: python -m pip install -r requirements.txt
+        # El plugin de anotaciones es solo del CI: cada prueba que falla aparece
+        # señalada en el código del commit o del PR, sin abrir el log.
+        run: python -m pip install -r requirements.txt pytest-github-actions-annotate-failures
       - name: Pruebas
-        run: python -m pytest -q
+        run: python -m pytest -q -rf
