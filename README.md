@@ -105,11 +105,14 @@ flowchart LR
 | 14 | Research with cited, dated sources | ✅ |
 | 15 | Eyes: screen and camera through Gemini | ✅ |
 | 16 | Memory that learns: daily episodes and visible preferences | ✅ |
-| 17 | Planned — scope to be announced | ⏳ |
+| 17 | Cloud + multi-device: Casper lives on a server, alive with the laptop off; phone app; synced memory | ⏳ |
 | 18 | VoiceStudio: voice work beyond today's free neural voice | ⏳ |
-| 19–22 | Planned — scope to be announced | ⏳ |
+| 19 | Smart home & hardware: Home Assistant, lights, plugs, sensors — Casper acts in the physical world | ⏳ |
+| 20 | Judgment layer: explicit rules for when it acts and when it asks, and an audit log of everything it did and why | ⏳ |
+| 21 | Self-improvement: learns from its failures against an evaluation suite that must keep passing; improves its behaviour, never its goals | ⏳ |
+| 22 | Embodiment: Casper as the brain inside the Salvino glasses | ⏳ |
 | 23 | Live eyes: local perception, HUD view, floating avatar | ✅ |
-| 24 | Planned — scope to be announced | ⏳ |
+| 24 | Full computer control: brightness, display, power, files, apps, devices — nothing is deleted without my OK | ⏳ |
 | OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 
 ## Run it
