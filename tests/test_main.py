@@ -673,6 +673,24 @@ def test_disparar_recordatorio_llama_al_hook(monkeypatch, tmp_path, capsys):
     assert avisos == ["aviso"]
 
 
+def test_sin_altavoces_el_recordatorio_suena_igual(monkeypatch, tmp_path, capsys):
+    # Fase 10: el runner del CI no tiene sonido y winsound.Beep lanza
+    # RuntimeError. Antes eso cortaba el disparo y el recordatorio se perdía.
+    from types import SimpleNamespace
+
+    def _beep_roto(frecuencia, duracion):
+        raise RuntimeError("Failed to beep")
+    monkeypatch.setattr(main, "winsound", SimpleNamespace(Beep=_beep_roto))
+    monkeypatch.chdir(tmp_path)
+    avisos = []
+    monkeypatch.setattr(main, "_AVISO_RECORDATORIO", avisos.append)
+    main._guardar_json(main.RECORDATORIOS_PATH, [{"id": 1, "texto": "aviso", "timestamp": 9999999999}])
+    main._disparar_recordatorio(1)
+    assert "¡Recordatorio! aviso" in capsys.readouterr().out
+    assert main._cargar_json(main.RECORDATORIOS_PATH, []) == [] and avisos == ["aviso"]
+    main._pitar()  # el temporizador usa el mismo pitido: tampoco revienta
+
+
 def test_reprogramar_anuncia_vencidos(monkeypatch, tmp_path, capsys):
     import time
     monkeypatch.chdir(tmp_path)
