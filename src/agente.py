@@ -24,6 +24,7 @@ import unicodedata
 
 import avatar
 import cerebro
+import vivo
 
 MAX_PASOS = 5
 # Escalada: si tras 2 herramientas el turno sigue abierto (es un plan de
@@ -453,7 +454,7 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     # Fase 16: preferencias y episodios también son memoria: solo en el privado.
     sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or [],
                                       contexto.get("preferencias"), contexto.get("episodios")
-                                      ) + REGLAS_AGENTE + nota
+                                      ) + REGLAS_AGENTE + nota + vivo.nota_prompt()
     publico = cerebro._prompt_sistema(usuario, []) + REGLAS_AGENTE + nota
     mensajes = cerebro._mensajes(mensaje, usuario, contexto)
     if proveedor == "ollama":
@@ -461,6 +462,9 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
         texto = _turno(conv, ejecutores, max_pasos)
     else:
         conv = _Gemini(sistema, mensajes, preferido, publico)
+        # Fase 23: con una sesión en vivo abierta, el turno es personal desde
+        # el principio: ni un paso va a Nemotron (como tras ver_camara).
+        conv.personal = bool(vivo.activas())
         try:
             texto = _turno(conv, ejecutores, max_pasos)
         except Exception as e:

@@ -12,6 +12,8 @@ recordatorios.json
 captura_*.png
 # Fase 15: capturas que David pidió guardar (pantalla y cámara).
 capturas/
+# Fase 23: modelos de MediaPipe (se descargan solos, ~6 MB).
+modelos/
 
 # Fase 13: tokens de las cuentas conectadas (Gmail, Calendar, Drive, Spotify, GitHub).
 # NUNCA en git.

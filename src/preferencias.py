@@ -12,6 +12,7 @@ DEFECTO = {
     "voz_local": False,           # True = solo la voz de Windows (nada sale a la nube)
     "animaciones_reducidas": False,
     "siempre_encima": False,
+    "vista_previa_vivo": True,    # Fase 23: miniatura de lo que Casper ve en vivo
 }
 
 

@@ -35,6 +35,7 @@ import agente
 import cerebro
 import avatar
 import ojos
+import vivo
 import conectores
 import investigacion
 import memoria
@@ -520,6 +521,8 @@ def cmd_ayuda():
         "VOZ: decir <texto>, escuchar, voz on|off\n"
         "CEREBRO: si no entiendo un comando, le pregunto al modelo (Ollama local o Gemini).\n"
         "MEMORIA: recuerda que <hecho>, que has aprendido de mi, olvida <n>, resume la memoria\n"
+        "EN VIVO: mirame en vivo, mira mi pantalla en vivo, deja de mirar, avisame si <...>, "
+        "guarda esto, sesiones en vivo\n"
         "SISTEMA: estado del sistema, bateria, captura de pantalla, "
         "abrir app <nombre>, volumen <0-100|subir|bajar|silenciar>, bloquear, apagar, reiniciar, limpiar\n"
         "NOTAS: nota <texto>, ver notas, borrar nota <n>\n"
@@ -1303,14 +1306,37 @@ def _cambiar_forma(forma):
             "o digas «modo automático».")
 
 
+def _en_vivo(message):
+    # Fase 23: arrancar y parar la visión en vivo no pasa por el modelo (como
+    # las formas): parar tiene que ser inmediato y sin interpretación. Fuera
+    # de una sesión solo se atiende el arranque y el registro; lo demás
+    # («para de ver series», «avísame si...») sigue su camino de siempre.
+    pedido = vivo.pedir(message)
+    if pedido is None:
+        return None
+    accion, dato = pedido
+    if accion == "iniciar":
+        return vivo.iniciar(dato)
+    if accion == "sesiones":
+        return vivo.listar_sesiones()
+    if not vivo.activas():
+        return None
+    if accion in ("parar", "apagar"):
+        return vivo.parar(dato)
+    if accion == "avisar":
+        return vivo.avisar_si(dato)
+    return vivo.quitar_avisos() if accion == "sin_avisos" else vivo.guardar_fotograma()
+
+
 def process_message(message):
     # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
     # El permiso dura lo que dura el turno: fuera de él (temporizadores,
     # recordatorios) no hay mensaje y nunca se captura.
     ojos.turno["mensaje"] = message
     try:
-        forma = avatar.pedir_forma(strip_accents((message or "").lower()))
-        respuesta = _cambiar_forma(forma) if forma else _procesar(message)
+        plano = strip_accents((message or "").lower())
+        forma = avatar.pedir_forma(plano)
+        respuesta = _cambiar_forma(forma) if forma else (_en_vivo(plano) or _procesar(message))
     finally:
         ojos.turno["mensaje"] = ""
     ultimo_gesto["mirada"] = isinstance(respuesta, str) and MARCA_MIRADA in respuesta
@@ -1522,6 +1548,7 @@ def main():
         response = process_message(message)
 
         if response == "salir":
+            vivo.parar()  # nunca dejar la cámara abierta al cerrar
             print("Casper: Hasta luego.")
             break
 

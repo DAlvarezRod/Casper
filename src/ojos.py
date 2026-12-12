@@ -11,7 +11,9 @@
 #   mensaje está vacío: nunca hay captura.
 # - Nada se guarda por defecto: la imagen vive en memoria, va al modelo y se
 #   descarta. Solo con guardar=True se escribe un archivo, y se dice la ruta.
-# - Cámara: UN fotograma por petición. Nunca vídeo, nunca grabación.
+# - Cámara: UN fotograma por petición. Nunca vídeo, nunca grabación. La
+#   sesión en vivo (Fase 23, vivo.py) lee de forma continua solo porque David
+#   la abrió, y tampoco graba: guarda el último fotograma en memoria.
 # - No se identifica a nadie por nombre (decisión aparte, para otra fase).
 # - La visión es SOLO de Gemini. Los bytes de la imagen nunca van a
 #   Nemotron/NVIDIA (su nivel gratis registra entradas y salidas), ni en
@@ -128,9 +130,16 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
     if bloqueado[prefijo]:
         return (f"ERROR: David bloqueó la {que} desde la cara; no capturo nada hasta que "
                 "la desbloquee (indicador de la barra superior).")
-    if not _lo_pidio(patron):
+    # Fase 23: con una sesión en vivo, la sesión ES el permiso (David la abrió
+    # y la cierra cuando quiere) y se mira su último fotograma: la cámara ya
+    # está abierta por la sesión.
+    import vivo  # aquí y no arriba: vivo importa ojos
+    en_vivo = vivo.activa(prefijo)
+    if not en_vivo and not _lo_pidio(patron):
         return (f"ERROR: no capturo la {que} porque David no lo pidió en este mensaje. "
                 f"Solo se mira la {que} cuando él lo pide explícitamente.")
+    if en_vivo:
+        capturar = lambda: vivo.fotograma(prefijo)  # noqa: E731
     # Se mira siempre con Gemini, decida el turno el modelo que decida: la
     # imagen nunca va a NVIDIA. Solo el Ollama forzado en el .env lo impide.
     if os.environ.get("CASPER_LLM", "").strip().lower() == "ollama":
@@ -142,9 +151,12 @@ def _ver(que, patron, capturar, prefijo, pregunta, guardar):
                 "GEMINI_API_KEY. Por privacidad la imagen no se envía a otro modelo.")
     en_uso[prefijo] = True
     try:
-        return _capturar_y_describir(que, capturar, prefijo, pregunta, guardar)
+        resultado = _capturar_y_describir(que, capturar, prefijo, pregunta, guardar)
     finally:
         en_uso[prefijo] = False
+    if en_vivo and not resultado.startswith("ERROR"):
+        vivo.anotar_mirada(prefijo, resultado)  # «último fotograma analizado» en la cara
+    return resultado
 
 
 def _capturar_y_describir(que, capturar, prefijo, pregunta, guardar):

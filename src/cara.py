@@ -38,6 +38,7 @@ import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
 import ojos  # noqa: E402
 import preferencias  # noqa: E402
+import vivo  # noqa: E402
 import voz  # noqa: E402
 
 
@@ -51,6 +52,17 @@ def nombre_corto():
 def saludo(hora, nombre):
     # Mismas franjas que el resumen de la CLI.
     return f"{casper.saludo_hora(hora)}, {nombre}"
+
+
+def forma_con_vivo(automatica, hay_sesion):
+    # Fase 23: mientras observa en vivo, la forma de reposo es ENCUBIERTO (la
+    # de investigar); si el turno pide otra (INDUSTRIAL, SINTÉTICO), manda esa.
+    return "encubierto" if hay_sesion and automatica == "core" else automatica
+
+
+def texto_indicador(nombre, en_vivo, transcurrido):
+    # «CAM ● 03:12» durante una sesión en vivo: David siempre sabe que mira y desde cuándo.
+    return f"{nombre} ● {transcurrido}" if en_vivo else nombre
 
 
 def recuerdo_de_sesion(episodio, hoy):
@@ -324,6 +336,7 @@ class Cara:
         # Los recordatorios suenan en el hilo del temporizador: el aviso
         # entra por la cola para tocar tkinter desde su propio hilo.
         casper._AVISO_RECORDATORIO = self._encolar_aviso
+        vivo.al_avisar = self._encolar_aviso  # Fase 23: alertas y cuota de la sesión en vivo
         # Cada paso del bucle agente llega desde el hilo del turno: por la cola.
         agente.al_paso = lambda h, m: self.cola.put(lambda: self._paso(h, m))
         self._tick()
@@ -398,7 +411,7 @@ class Cara:
         if self.ocupado and self._turno["desde"] is not None:
             # Un turno que se alarga sin herramientas también cambia de forma.
             self._forma_auto = self._forma_del_turno()
-        self._poner_forma(avatar.forma_visible(self._forma_auto))
+        self._poner_forma(avatar.forma_visible(forma_con_vivo(self._forma_auto, bool(vivo.activas()))))
         if self.estado in avatar.TRANSITORIOS and \
                 ahora - self._estado_desde > avatar.TRANSITORIOS[self.estado]:
             self._evento("expira")
@@ -424,7 +437,45 @@ class Cara:
         elif not en_pausa and self.estado == "desconectado":
             self._evento("red")
         self._pintar_barra()
+        self._pintar_vivo()
         self.root.after(1000, self._tick_lento)
+
+    def _pintar_vivo(self):
+        # Fase 23, una vez por segundo: vista previa, indicador del MINI y panel.
+        activas = vivo.activas()
+        estado = "  ".join(texto_indicador(vivo.INDICADOR[f], True, vivo.transcurrido(f))
+                           for f in activas)
+        if self.compacto is not None:
+            self.compacto_vivo.config(text=estado)
+        if activas and self.prefs["vista_previa_vivo"]:
+            imagen = vivo.sesiones.get(activas[0])
+            imagen = imagen.fotograma if imagen is not None else None
+            if imagen is not None:
+                from PIL import ImageTk
+                mini = imagen.copy()
+                mini.thumbnail((220, 124))
+                self._foto_vivo = ImageTk.PhotoImage(mini)  # referencia viva: si no, tk la borra
+                self.vista_vivo.config(image=self._foto_vivo)
+                if not self.vista_vivo.winfo_ismapped():
+                    self.vista_vivo.pack(pady=(0, 10), after=self.lbl_estado)
+        elif self.vista_vivo.winfo_ismapped():
+            self.vista_vivo.pack_forget()
+        if activas or self._habia_vivo:
+            self._pintar_panel()
+        self._habia_vivo = bool(activas)
+
+    def _menu_vivo(self):
+        # Botón VIVO: el mismo camino que pedirlo por texto o voz.
+        menu = tk.Menu(self.root, tearoff=0, bg=d.GRAFITO, fg=d.BLANCO, activebackground=d.METAL,
+                       activeforeground=d.BLANCO, font=self.F("indicador", 11), bd=0)
+        for etiqueta, mensaje in (("CÁMARA EN VIVO", "mirame en vivo"),
+                                  ("PANTALLA EN VIVO", "mira mi pantalla en vivo"),
+                                  ("LAS DOS", "mira mi camara y mi pantalla en vivo")):
+            menu.add_command(label=etiqueta, command=lambda m=mensaje: self.enviar(m))
+        if vivo.activas():
+            menu.add_separator()
+            menu.add_command(label="DEJAR DE MIRAR", command=lambda: self.enviar("deja de mirar"))
+        menu.tk_popup(self.root.winfo_pointerx(), self.root.winfo_pointery())
 
     # -- barra superior --
     def _crear_barra_superior(self):
@@ -490,10 +541,13 @@ class Cara:
                      "pantalla": ojos.bloqueado["pantalla"], "nube": self._privado is not None}
         nombres = {"mic": "MIC", "camara": "CAM", "pantalla": "PANT", "nube": "NUBE"}
         for clave, lbl in self.indicadores.items():
-            if bloqueado[clave]:
+            en_vivo = clave in vivo.FUENTES and vivo.activa(clave)
+            if bloqueado[clave] and not en_vivo:
                 lbl.config(text=nombres[clave] + " ⊘", fg=d.PLATA)
             else:
-                lbl.config(text=nombres[clave], fg=d.ROJO_VIVO if en_uso[clave] else d.ACERO)
+                lbl.config(text=texto_indicador(nombres[clave], en_vivo, vivo.transcurrido(clave)
+                                                if en_vivo else ""),
+                           fg=d.ROJO_VIVO if en_uso[clave] or en_vivo else d.ACERO)
         activo = self.ocupado or self.estado == "escuchando"
         self.marca_actividad.config(bg=(d.ROJO_VIVO if self.forma == "industrial" else d.BLANCO)
                                     if activo and int(time.perf_counter() * 2) % 2 else d.CARBON)
@@ -503,6 +557,10 @@ class Cara:
         if clave == "mic":
             voz.detener.set()
             self._anotar("micrófono detenido por David")
+        elif clave in ("camara", "pantalla") and vivo.activa(clave):
+            # Fase 23: con una sesión en vivo, el clic la para al instante, sin preguntar.
+            self._chat("casper", vivo.parar([clave]))
+            self._anotar(f"{clave} en vivo detenida por David")
         elif clave in ("camara", "pantalla"):
             ojos.bloqueado[clave] = not ojos.bloqueado[clave]
             self._anotar(f"{clave} {'bloqueada' if ojos.bloqueado[clave] else 'desbloqueada'}")
@@ -592,6 +650,9 @@ class Cara:
         self.lbl_reloj.pack(pady=(2, 0))
         self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9))
         self.lbl_estado.pack(pady=(2, 14))
+        # Fase 23: miniatura de lo que Casper ve en vivo (solo durante la sesión).
+        self.vista_vivo = tk.Label(v, bg=d.NEGRO, highlightthickness=1, highlightbackground=d.ROJO_VIVO)
+        self._foto_vivo, self._habia_vivo = None, False
         # Aviso de recordatorio: aparece aquí (y en el compacto) cuando suena.
         self.aviso_lbl = tk.Label(v, bg=d.GRAFITO, fg=d.BLANCO, font=self.F("texto", 10),
                                   padx=14, pady=8, cursor="hand2", anchor="w")
@@ -605,10 +666,12 @@ class Cara:
         # Entrada (abajo) y conversación (en medio; aparece al empezar).
         fila = tk.Frame(v, bg=d.NEGRO)
         fila.pack(fill="x", side="bottom", padx=28, pady=(8, 20))
-        for texto, cmd in (("ENVIAR", self.enviar), ("PANT", lambda: self.enviar("que hay en mi pantalla")),
+        for texto, cmd in (("ENVIAR", self.enviar), ("VIVO", self._menu_vivo),
+                           ("PANT", lambda: self.enviar("que hay en mi pantalla")),
                            ("CAM", lambda: self.enviar("que ves en la camara")), ("MIC", self.voz)):
             Boton(fila, texto, cmd, self.F("indicador", 10), fondo=d.NEGRO,
-                  color=d.BLANCO if texto in ("ENVIAR", "MIC") else d.PLATA).pack(
+                  color=d.BLANCO if texto in ("ENVIAR", "MIC") else
+                  d.ROJO_VIVO if texto == "VIVO" else d.PLATA).pack(
                 side="right", padx=(6, 0))
         marco = tk.Frame(fila, bg=d.GRAFITO, highlightthickness=1, highlightbackground=d.METAL,
                          highlightcolor=d.ACERO)
@@ -1028,8 +1091,10 @@ class Cara:
         titulo("INTERFAZ")
         self.var_reducir = tk.BooleanVar(value=self.prefs["animaciones_reducidas"])
         self.var_encima = tk.BooleanVar(value=self.prefs["siempre_encima"])
+        self.var_previa = tk.BooleanVar(value=self.prefs["vista_previa_vivo"])
         for texto, var in (("Reducir animaciones", self.var_reducir),
-                           ("Siempre encima", self.var_encima)):
+                           ("Siempre encima", self.var_encima),
+                           ("Vista previa de lo que veo en vivo", self.var_previa)):
             tk.Checkbutton(v, text=texto, variable=var, command=self._guardar_interfaz,
                            bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO,
                            activebackground=d.NEGRO, activeforeground=d.BLANCO,
@@ -1053,7 +1118,8 @@ class Cara:
 
     def _guardar_interfaz(self):
         self.prefs = preferencias.guardar(animaciones_reducidas=self.var_reducir.get(),
-                                          siempre_encima=self.var_encima.get())
+                                          siempre_encima=self.var_encima.get(),
+                                          vista_previa_vivo=self.var_previa.get())
         self.root.attributes("-topmost", self.prefs["siempre_encima"])
 
     def alternar_encima(self):
@@ -1091,6 +1157,7 @@ class Cara:
             ("Contexto activo", f"forma   {avatar.NOMBRES[self.forma]} ({modo})\n"
                                 f"estado  {avatar.ETIQUETAS[self.estado]}\n"
                                 f"modelo  {usados}"),
+            ("En vivo", vivo.estado_panel() or "no estoy mirando nada"),
             ("Herramientas del turno", "\n".join(self._turno["herramientas"]) or "ninguna"),
             ("Memoria relevante", "\n".join(f"· {h}" for h in relevantes) or "nada relacionado"),
             ("Registro de acciones", "\n".join(reversed(self.registro)) or "sin acciones aún"),
@@ -1109,6 +1176,9 @@ class Cara:
         top.geometry(f"260x300+{x}+80")
         self.compacto_lienzo = tk.Canvas(top, bg=d.NEGRO, highlightthickness=0, height=170)
         self.compacto_lienzo.pack(fill="x")
+        # Fase 23: también en el MINI, David ve que Casper está mirando y desde cuándo.
+        self.compacto_vivo = tk.Label(top, bg=d.NEGRO, fg=d.ROJO_VIVO, font=self.F("indicador", 10))
+        self.compacto_vivo.pack(fill="x", padx=12)
         self.compacto_aviso = tk.Label(top, bg=d.NEGRO, fg=d.PLATA, font=self.F("texto", 9),
                                        wraplength=236, justify="left", anchor="w")
         self.compacto_aviso.pack(fill="x", padx=12)
@@ -1190,6 +1260,7 @@ def iniciar():
     ))
     icono.run_detached()
     cara.root.mainloop()
+    vivo.parar()  # Fase 23: al cerrar, la cámara nunca queda abierta
     icono.stop()
     cara.root.destroy()
 

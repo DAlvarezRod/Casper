@@ -11,8 +11,10 @@ sounddevice
 # audioop-lts lo repone; el marcador lo instala solo en 3.13+.
 audioop-lts; python_version >= "3.13"
 python-dotenv
-# Fase 15: un fotograma de la cámara (sin GUI: Casper no abre ventanas de OpenCV).
-opencv-python-headless
+# Fase 15: un fotograma de la cámara. Fase 23: MediaPipe (pose, en CPU) para la
+# percepción local en vivo; trae su propio OpenCV (opencv-contrib-python), así que
+# no se instala aparte: dos paquetes que traen cv2 se pisan entre sí.
+mediapipe
 # Volumen del sistema exacto y verificado (Core Audio de Windows).
 pycaw; sys_platform == "win32"
 # OBSIDIAN: voz neuronal gratis (Edge); sin red, Casper usa la voz de Windows.

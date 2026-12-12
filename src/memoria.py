@@ -46,6 +46,11 @@ def _conectar():
         "CREATE TABLE IF NOT EXISTS preferencias ("
         "id INTEGER PRIMARY KEY AUTOINCREMENT, texto TEXT NOT NULL, "
         "origen TEXT NOT NULL, creado TEXT NOT NULL)")
+    # Fase 23: cuándo miró Casper en vivo. Solo tiempos, nunca contenido.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS sesiones_vivo ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, fuente TEXT NOT NULL, "
+        "inicio TEXT NOT NULL, fin TEXT)")
     return conn
 
 
@@ -120,7 +125,7 @@ def limpiar_memoria():
     # Borra toda la memoria. No hay papelera: pregúntale al usuario antes.
     conn = _conectar()
     try:
-        for tabla in ("hechos", "historial", "episodios", "preferencias"):
+        for tabla in ("hechos", "historial", "episodios", "preferencias", "sesiones_vivo"):
             conn.execute(f"DELETE FROM {tabla}")
         conn.commit()
     finally:
@@ -415,3 +420,35 @@ def contexto_aprendido(mensaje, hoy=None):
     hoy = hoy or date.today()
     return {"preferencias": [t for _, t in listar_preferencias()][-MAX_PREFERENCIAS_CONTEXTO:],
             "episodios": episodios_para(mensaje, hoy)}
+
+
+# --- Fase 23: registro de sesiones en vivo (inicio y fin, sin contenido) ---
+
+def inicio_sesion_vivo(fuente):
+    conn = _conectar()
+    try:
+        cur = conn.execute("INSERT INTO sesiones_vivo (fuente, inicio) VALUES (?, ?)",
+                           (fuente, _ahora()))
+        conn.commit()
+        return cur.lastrowid
+    finally:
+        conn.close()
+
+
+def fin_sesion_vivo(sid):
+    conn = _conectar()
+    try:
+        conn.execute("UPDATE sesiones_vivo SET fin = ? WHERE id = ?", (_ahora(), sid))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def sesiones_vivo(n=10):
+    # [(fuente, inicio, fin o None)] de las n últimas, la más reciente primero.
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT fuente, inicio, fin FROM sesiones_vivo "
+                            "ORDER BY id DESC LIMIT ?", (n,)).fetchall()
+    finally:
+        conn.close()

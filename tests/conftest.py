@@ -26,6 +26,7 @@ import main
 import memoria
 import ojos
 import preferencias
+import vivo
 import voz
 from conectores import base as conectores_base
 from web import WebError
@@ -77,6 +78,14 @@ def _entorno_limpio(monkeypatch, tmp_path):
     # Fase 16: nunca el casper.db real. Con episodios y preferencias en él,
     # el contexto del cerebro cambiaría según los datos de David.
     monkeypatch.setattr(memoria, "DB_PATH", str(tmp_path / "casper.db"))
+    # Fase 23: nunca la cámara ni la pantalla reales en vivo, ni hilos de sesión;
+    # cada prueba empieza sin sesiones y los avisos no se imprimen.
+    def _sin_vivo(fuente):
+        raise OSError("visión en vivo real bloqueada en las pruebas")
+    monkeypatch.setattr(vivo, "abrir", _sin_vivo)
+    monkeypatch.setattr(vivo, "_lanzar", lambda sesion: None)
+    monkeypatch.setattr(vivo, "sesiones", {})
+    monkeypatch.setattr(vivo, "al_avisar", lambda texto: None)
     # Estado global de un turno a otro: el modelo usado y la forma manual.
     monkeypatch.setitem(agente.ultimo_turno, "modelos", [])
     monkeypatch.setitem(avatar.forma_manual, "forma", None)
