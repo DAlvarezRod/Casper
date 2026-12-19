@@ -15,6 +15,7 @@ import pytest
 import agente
 import cerebro
 import conectores
+import juicio
 import main
 from conectores import base
 from conectores.calendario import rango
@@ -399,7 +400,13 @@ def test_una_app_nueva_con_la_plantilla_entra_al_registro(monkeypatch):
     base.guardar_credenciales("ejemplo", {"token": TOKEN})
     llamadas = _http(monkeypatch, [("GET", "api.ejemplo.com/v1/elementos", [{"titulo": "uno"}]),
                                    ("POST", "api.ejemplo.com/v1/elementos", {})])
-    ejecutores = conectores.ejecutores(main.pedir_confirmacion)
+    ejecutores = juicio.proteger(conectores.ejecutores(), conectores.propuestas())
+    # Fase 20, regla de oro: sin clase en juicio.CLASES, hasta leer pide sí/no...
+    assert ejecutores["ejemplo_listar"]().startswith("¿Seguro que quieres usar «ejemplo_listar»")
+    assert llamadas == []
+    main.cmd_no()
+    # ...y una vez clasificada como lectura, corre sola.
+    monkeypatch.setattr(juicio, "CLASES", {**juicio.CLASES, "ejemplo_listar": juicio.AUTOMATICA})
     assert ejecutores["ejemplo_listar"]() == "- uno"
     assert ejecutores["ejemplo_crear"](titulo="dos").startswith("¿Seguro que quieres crear «dos»")
     assert [m for m, _, _ in llamadas] == ["GET"]

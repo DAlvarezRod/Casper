@@ -38,6 +38,7 @@ import ojos
 import vivo
 import conectores
 import investigacion
+import juicio
 import memoria
 
 try:
@@ -358,31 +359,26 @@ def cmd_bloquear():
     return "Equipo bloqueado."
 
 
-# Acción pendiente de confirmación. Guarda la función que se ejecutará
-# cuando el usuario escriba "si". Es la memoria de corto plazo de Casper:
-# recuerda que estábamos en medio de algo peligroso.
-_confirmacion_pendiente = {"nombre": None, "funcion": None}
+# Acción pendiente de confirmación. Desde la Fase 20 vive en juicio.py (un
+# solo mecanismo sí/no para herramientas y para apagar/reiniciar); este
+# nombre es el mismo diccionario, y cada «si»/«no» queda en la auditoría.
+_confirmacion_pendiente = juicio.pendiente
 
 
 def pedir_confirmacion(nombre, funcion):
-    _confirmacion_pendiente["nombre"] = nombre
-    _confirmacion_pendiente["funcion"] = funcion
-    return f"¿Seguro que quieres {nombre}? Escribe 'si' para confirmar o 'no' para cancelar."
+    return juicio.pedir(nombre, funcion)
 
 
 def cmd_si():
-    funcion = _confirmacion_pendiente["funcion"]
-    _confirmacion_pendiente["nombre"] = None
-    _confirmacion_pendiente["funcion"] = None
-    if funcion is None:
-        return "No hay nada que confirmar."
-    return funcion()
+    return juicio.si()
 
 
 def cmd_no():
-    _confirmacion_pendiente["nombre"] = None
-    _confirmacion_pendiente["funcion"] = None
-    return "Cancelado."
+    return juicio.no()
+
+
+def cmd_que_has_hecho():
+    return juicio.resumen_hoy()
 
 
 def _apagar_ahora():
@@ -1204,6 +1200,9 @@ COMMANDS = {
     "titulares": cmd_noticias,
     "escuchar": cmd_escuchar,
     "salir": cmd_salir,
+    # Fase 20: la auditoría del juicio, en lenguaje claro.
+    "que has hecho hoy": cmd_que_has_hecho,
+    "que hiciste hoy": cmd_que_has_hecho,
 }
 
 # Comandos con argumento: la clave es el inicio del mensaje ("abrir app")
@@ -1267,7 +1266,7 @@ SOLO_DESPACHADOR = {
     cmd_decir, cmd_voz, cmd_escuchar,
     cmd_recuerda_hecho, cmd_que_sabes, cmd_olvida, cmd_resumir_memoria,
     cmd_dolar, cmd_noticias, cmd_captura, cmd_donde_captura,
-    cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda,
+    cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda, cmd_que_has_hecho,
 }
 
 
@@ -1339,6 +1338,11 @@ def _en_vivo(message):
 
 
 def process_message(message):
+    # Fase 20: «detente» / «para todo» no es un turno nuevo: frena el que
+    # corre (si lo hay), cancela el sí/no pendiente y cuenta qué alcanzó a hacer.
+    if juicio.es_parar(strip_accents((message or "").lower())):
+        return juicio.parar()
+    juicio.nuevo_turno()
     # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
     # El permiso dura lo que dura el turno: fuera de él (temporizadores,
     # recordatorios) no hay mensaje y nunca se captura.
@@ -1378,6 +1382,8 @@ def _responder(message):
                 _cortocircuito["desde"] = _reloj()
         if respuesta:
             return respuesta
+    if juicio.parada.is_set():
+        return juicio.informe_parada()  # parado: el despachador no repite nada
     return _despachar(message)
 
 
@@ -1505,10 +1511,29 @@ EJECUTORES_LLM = {
     "ver_pantalla": ojos.ver_pantalla,
     "ver_camara": ojos.ver_camara,
 }
-# Fase 13: Gmail, Calendar, Drive, Spotify y GitHub. Las herramientas que
-# escriben fuera de la máquina reciben pedir_confirmacion: proponen, y la
-# acción corre solo cuando David responde "si" (cmd_si).
-EJECUTORES_LLM.update(conectores.ejecutores(pedir_confirmacion))
+# Fase 13: Gmail, Calendar, Drive, Spotify y GitHub.
+EJECUTORES_LLM.update(conectores.ejecutores())
+
+
+def _propuesta_borrar(ruta, que):
+    # Qué se va a borrar, con su texto: David decide viendo lo que pierde.
+    def texto(numero):
+        try:
+            item = _cargar_json(ruta, [])[int(NUMEROS.get(str(numero).strip(), numero)) - 1]
+            return f"{que} {numero}: «{item['texto']}»"
+        except (ValueError, IndexError, KeyError, TypeError):
+            return f"ERROR: no existe {que.split()[-1]} número {numero}."
+    return texto
+
+
+# Fase 20: TODA herramienta pasa por el juicio (bucle agente, respaldo del
+# cerebro, quien sea). Las CONFIRMAR proponen con estos textos y corren solo
+# cuando David responde "si" (cmd_si).
+EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
+    **conectores.propuestas(),
+    "borrar_nota": _propuesta_borrar(NOTAS_PATH, "borrar la nota"),
+    "cancelar_recordatorio": _propuesta_borrar(RECORDATORIOS_PATH, "cancelar el recordatorio"),
+})
 
 
 def main():

@@ -3,7 +3,7 @@
 #
 # Lo que sale de aquí entra al mismo registro que las 24 herramientas de
 # siempre: definiciones() a cerebro.DEFINICIONES_HERRAMIENTAS y ejecutores()
-# a main.EJECUTORES_LLM. El bucle agente las ve como las demás.
+# a main.EJECUTORES_LLM (detrás de juicio.proteger, como todas).
 from web import WebError
 
 from .base import CuentaNoConectada, ErrorConector
@@ -38,26 +38,29 @@ def _seguro(funcion, argumentos):
         return f"ERROR: {e}"
 
 
-def _ejecutor(conector, h, proponer):
-    if not h["escritura"]:
-        return lambda **kw: _seguro(h["funcion"], kw)
+def _ejecutor(h):
+    return lambda **kw: _seguro(h["funcion"], kw)
 
-    def proponer_escritura(**kw):
-        # La Regla de Umka vive AQUÍ, no en el bucle: aunque el modelo (o
-        # quien sea) llame a esta herramienta, nada sale de la máquina.
-        # Solo se deja pendiente y David decide con "si" / "no".
+
+def ejecutores():
+    # Funciones crudas: main las pasa por juicio.proteger(). La Regla de Umka
+    # (nada sale sin el «si» de David) vive en juicio.py desde la Fase 20.
+    return {h["nombre"]: _ejecutor(h) for c in CONECTORES for h in c.herramientas()}
+
+
+def _propuesta(conector, h):
+    def texto(**kw):
+        # Sin cuenta conectada no se propone nada: no queda nada pendiente.
         if not conector.conectado():
             return f"ERROR: {CuentaNoConectada(conector)}"
-        texto = h["propuesta"](**kw)
-        return proponer(texto, lambda: _seguro(h["funcion"], kw))
-
-    return proponer_escritura
+        return h["propuesta"](**kw)
+    return texto
 
 
-def ejecutores(proponer):
-    # proponer(texto, funcion) -> pregunta para David; es main.pedir_confirmacion.
-    return {h["nombre"]: _ejecutor(c, h, proponer)
-            for c in CONECTORES for h in c.herramientas()}
+def propuestas():
+    # Lo que completa «¿Seguro que quieres ...?» para cada herramienta de escritura.
+    return {h["nombre"]: _propuesta(c, h)
+            for c in CONECTORES for h in c.herramientas() if h["escritura"]}
 
 
 def estado():

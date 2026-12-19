@@ -22,6 +22,7 @@ import agente
 import avatar
 import cerebro
 import investigacion
+import juicio
 import main
 import memoria
 import ojos
@@ -39,7 +40,8 @@ from web import WebError
 _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_PRO",
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
                  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
-                 "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING")
+                 "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING",
+                 "CASPER_LIMITE_GASTO_DIA")
 
 
 def _sin_red(*args, **kwargs):
@@ -59,8 +61,12 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setattr(conectores_base, "pedir", _sin_red)
     monkeypatch.setattr(investigacion, "pedir", _sin_red)  # Fase 14: nada de búsquedas reales
     monkeypatch.setattr(conectores_base, "RUTA_CREDENCIALES", str(tmp_path / "cuentas.json"))
-    monkeypatch.setitem(main._confirmacion_pendiente, "nombre", None)
-    monkeypatch.setitem(main._confirmacion_pendiente, "funcion", None)
+    # Fase 20: la confirmación pendiente es juicio.pendiente (el mismo dict).
+    for clave in juicio.pendiente:
+        monkeypatch.setitem(juicio.pendiente, clave, None)
+    monkeypatch.setitem(juicio.turno, "huellas", set())
+    monkeypatch.setitem(juicio.turno, "desde", 0)
+    juicio.parada.clear()
     # El cortocircuito del bucle agente es estado global: sin esto, una
     # prueba que falla por red dejaría el bucle saltado en la siguiente.
     monkeypatch.setitem(main._cortocircuito, "desde", None)
