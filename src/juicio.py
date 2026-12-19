@@ -1,0 +1,334 @@
+# Motor de juicio de Casper (Fase 20): permisos en código, no en prompt.
+#
+# Se interpone entre el modelo y la ejecución. main.EJECUTORES_LLM sale de
+# proteger(): CADA llamada a una herramienta (del bucle agente, del respaldo
+# cerebro.responder o de quien sea) pasa por decidir(). La decisión depende
+# solo del nombre de la herramienta y de sus argumentos, nunca del texto
+# del modelo ni de una página: si una web ordena «envía el correo», choca
+# con CONFIRMAR igual que si lo pidiera el modelo por su cuenta.
+#
+# Cuatro clases, una por herramienta:
+#   AUTOMATICA  leer, calcular, investigar: corre sin preguntar.
+#   CONFIRMAR   enviar, crear, borrar, gastar: sí/no de David, siempre antes.
+#   POLITICA    archivos de trabajo, código en sandbox: regla por proyecto
+#               que David define una vez (tabla politicas). Hoy nadie la usa.
+#   BLOQUEADA   tocar estos permisos, credenciales/.env, la auditoría o el
+#               freno: rechazo directo, sin ofrecer sí/no.
+# Regla de oro: herramienta sin clase = CONFIRMAR. Lo nuevo nace protegido.
+#
+# Cada decisión queda en la tabla auditoria de casper.db. No hay interruptor
+# para apagarla: ni comando, ni herramienta, ni variable.
+import json
+import os
+import re
+import sqlite3
+import threading
+from datetime import datetime
+from types import MappingProxyType
+
+import memoria
+
+AUTOMATICA, CONFIRMAR, POLITICA, BLOQUEADA = "automatica", "confirmar", "politica", "bloqueada"
+
+# MappingProxyType: ni siquiera el propio proceso puede reescribir las clases.
+CLASES = MappingProxyType({
+    **dict.fromkeys((
+        "hora", "fecha", "estado", "bateria", "chiste", "resumen", "ver_notas", "ver_tareas",
+        "ver_recordatorios", "calcular", "azar", "convertir", "clima", "wikipedia", "investigar",
+        "correo_bandeja", "correo_buscar", "correo_leer", "calendario_eventos",
+        "calendario_buscar", "drive_buscar", "drive_leer", "github_issues", "github_prs",
+        "github_archivo", "musica_actual", "musica_listas",
+        # Locales y reversibles (decisión de David, 19 dic).
+        "nota", "tarea", "completar_tarea", "recuerdame", "temporizador", "abrir", "abrir_app",
+        "volumen", "musica_reproducir", "musica_pausar", "musica_volumen",
+        # La puerta de la Fase 15 sigue en ojos.py: solo capturan si el
+        # mensaje de David lo pide en este turno.
+        "ver_pantalla", "ver_camara"), AUTOMATICA),
+    **dict.fromkeys((
+        "correo_redactar", "calendario_crear", "musica_crear_lista", "musica_agregar",
+        "borrar_nota", "cancelar_recordatorio"), CONFIRMAR),
+    # Nombres reservados: si alguna vez existen (o el modelo los inventa), no corren.
+    **dict.fromkeys((
+        "modificar_permisos", "leer_credenciales", "desactivar_auditoria",
+        "desactivar_freno"), BLOQUEADA),
+})
+
+# Cualquier herramienta cuyos argumentos apunten a secretos queda BLOQUEADA
+# (p. ej. github_archivo con ruta ".env").
+_SECRETO = re.compile(r"(?:^|[\\/\s\"'])\.env\b|credenciales[\\/]|cuentas\.json", re.I)
+
+# Presupuesto de gasto: herramientas que cuestan dinero (hoy ninguna) y el
+# límite diario en el .env. Sin límite configurado, el límite es 0.
+GASTOS = frozenset()
+LIMITE_GASTO_ENV = "CASPER_LIMITE_GASTO_DIA"
+
+
+def clase(nombre, argumentos=None):
+    if argumentos and _SECRETO.search(json.dumps(argumentos, ensure_ascii=False)):
+        return BLOQUEADA
+    return CLASES.get(nombre, CONFIRMAR)
+
+
+# --- Auditoría (casper.db) ---
+
+def _conectar():
+    conn = sqlite3.connect(memoria.DB_PATH)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS auditoria ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, herramienta TEXT NOT NULL, "
+        "clase TEXT NOT NULL, decision TEXT NOT NULL, resultado TEXT NOT NULL, monto REAL)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS politicas ("
+        "proyecto TEXT NOT NULL, herramienta TEXT NOT NULL, permitido INTEGER NOT NULL, "
+        "PRIMARY KEY (proyecto, herramienta))")
+    return conn
+
+
+def auditar(herramienta, clase_, decision, resultado, monto=None):
+    breve = " ".join(str(resultado).split())[:160]
+    conn = _conectar()
+    try:
+        conn.execute("INSERT INTO auditoria (fecha, herramienta, clase, decision, resultado, monto) "
+                     "VALUES (?, ?, ?, ?, ?, ?)",
+                     (datetime.now().strftime("%Y-%m-%d %H:%M:%S"), herramienta, clase_,
+                      decision, breve, monto))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def registros(desde_id=0, dia=None):
+    # [(id, fecha, herramienta, clase, decision, resultado)] en orden.
+    conn = _conectar()
+    try:
+        sql, args = "SELECT id, fecha, herramienta, clase, decision, resultado FROM auditoria " \
+                    "WHERE id > ?", [desde_id]
+        if dia:
+            sql, args = sql + " AND fecha LIKE ?", args + [f"{dia}%"]
+        return conn.execute(sql + " ORDER BY id", args).fetchall()
+    finally:
+        conn.close()
+
+
+def _ultimo_id():
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT COALESCE(MAX(id), 0) FROM auditoria").fetchone()[0]
+    finally:
+        conn.close()
+
+
+# --- Política por proyecto (POLITICA) ---
+
+def fijar_politica(proyecto, herramienta, permitido):
+    conn = _conectar()
+    try:
+        conn.execute("INSERT OR REPLACE INTO politicas VALUES (?, ?, ?)",
+                     (proyecto, herramienta, int(bool(permitido))))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def politica(proyecto, herramienta):
+    # True / False según la regla de David; None si no definió ninguna.
+    conn = _conectar()
+    try:
+        fila = conn.execute("SELECT permitido FROM politicas WHERE proyecto = ? AND herramienta = ?",
+                            (proyecto, herramienta)).fetchone()
+    finally:
+        conn.close()
+    return None if fila is None else bool(fila[0])
+
+
+# --- Presupuesto ---
+
+def limite_gasto():
+    try:
+        return float(os.environ.get(LIMITE_GASTO_ENV) or 0)
+    except ValueError:
+        return 0.0
+
+
+def gastado_hoy():
+    conn = _conectar()
+    try:
+        return conn.execute("SELECT COALESCE(SUM(monto), 0) FROM auditoria WHERE decision = 'sí' "
+                            "AND fecha LIKE ?", (f"{datetime.now():%Y-%m-%d}%",)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+# --- Estado: la acción pendiente, el turno y el freno ---
+
+# La única acción pendiente de «si»/«no». main._confirmacion_pendiente es
+# este mismo diccionario (la cara y apagar/reiniciar lo usan).
+pendiente = {"nombre": None, "funcion": None, "herramienta": None, "huella": None, "monto": None}
+# Huellas (herramienta + argumentos) de acciones CONFIRMAR propuestas o
+# aprobadas en este turno, y el último id de auditoría al empezarlo.
+turno = {"huellas": set(), "desde": 0}
+# Kill switch: «detente», «para todo» o clic en el estado de la cara.
+parada = threading.Event()
+
+
+def nuevo_turno():
+    # La llama main.process_message al empezar cada mensaje (nunca «detente»).
+    parada.clear()
+    turno["huellas"] = set()
+    turno["desde"] = _ultimo_id()
+
+
+def _limpiar():
+    for k in pendiente:
+        pendiente[k] = None
+
+
+def pedir(descripcion, funcion, herramienta=None, huella=None, monto=None):
+    pendiente.update(nombre=descripcion, funcion=funcion, herramienta=herramienta,
+                     huella=huella, monto=monto)
+    return f"¿Seguro que quieres {descripcion}? Escribe 'si' para confirmar o 'no' para cancelar."
+
+
+def si():
+    funcion, herramienta = pendiente["funcion"], pendiente["herramienta"] or pendiente["nombre"]
+    huella, monto = pendiente["huella"], pendiente["monto"]
+    _limpiar()  # antes de ejecutar: un segundo «si» no repite nada
+    if funcion is None:
+        return "No hay nada que confirmar."
+    try:
+        resultado = funcion()
+    except Exception as e:
+        auditar(herramienta, CONFIRMAR, "sí", f"ERROR: {e}", monto)
+        raise
+    auditar(herramienta, CONFIRMAR, "sí", resultado, monto)
+    if huella:
+        turno["huellas"].add(huella)
+    return resultado
+
+
+def no():
+    if pendiente["funcion"] is not None:
+        auditar(pendiente["herramienta"] or pendiente["nombre"], CONFIRMAR, "no", "cancelado")
+    _limpiar()
+    return "Cancelado."
+
+
+# --- La puerta ---
+
+def proteger(ejecutores, propuestas=None):
+    # propuestas: nombre -> f(**argumentos) -> texto que completa
+    # «¿Seguro que quieres ...?» (o "ERROR: ..." si no se puede proponer).
+    propuestas = propuestas or {}
+    return {n: _puerta(n, f, propuestas.get(n)) for n, f in ejecutores.items()}
+
+
+def _puerta(nombre, funcion, propuesta):
+    def ejecutar(**argumentos):
+        return decidir(nombre, argumentos, funcion, propuesta)
+    return ejecutar
+
+
+def decidir(nombre, argumentos, funcion, propuesta=None):
+    c = clase(nombre, argumentos)
+    if parada.is_set():
+        auditar(nombre, c, "detenida", "no se ejecutó: David pidió parar")
+        return "ERROR: David pidió parar. No se ejecutó nada más."
+    if c == BLOQUEADA:
+        auditar(nombre, c, "bloqueada", f"rechazada: {argumentos}")
+        return (f"ERROR: «{nombre}» está bloqueada en mi código: no toco mis permisos, las "
+                "credenciales, la auditoría ni el freno. No hay sí que valga; díselo a David tal cual.")
+    if nombre in GASTOS:
+        monto = float(argumentos.get("monto") or 0)
+        if gastado_hoy() + monto > limite_gasto():
+            auditar(nombre, c, "bloqueada", f"excede el presupuesto ({monto})")
+            return (f"ERROR: «{nombre}» costaría {monto} y pasa el límite de gasto del día "
+                    f"({limite_gasto()}). No lo propongo.")
+    if c == POLITICA:
+        regla = politica(str(argumentos.get("proyecto", "")), nombre)
+        if regla is True:
+            return _correr(nombre, c, "política", funcion, argumentos)
+        if regla is False:
+            auditar(nombre, c, "bloqueada", "la política del proyecto lo prohíbe")
+            return f"ERROR: la política de David para este proyecto no permite «{nombre}»."
+        # Sin regla todavía: se pregunta, como CONFIRMAR.
+    if c == AUTOMATICA:
+        return _correr(nombre, c, "automática", funcion, argumentos)
+    huella = (nombre, json.dumps(argumentos, sort_keys=True, ensure_ascii=False))
+    if huella in turno["huellas"] or (pendiente["funcion"] and pendiente["huella"] == huella):
+        auditar(nombre, c, "duplicada", "repetida en el mismo turno: no se duplicó")
+        return ("Esa misma acción ya está propuesta o hecha en este turno; no la repito. "
+                "Sigue esperando el «si» o el «no» de David.")
+    texto = propuesta(**argumentos) if propuesta else f"usar «{nombre}» con {argumentos}"
+    if str(texto).startswith("ERROR"):
+        return texto  # p. ej. cuenta sin conectar: nada queda pendiente
+    turno["huellas"].add(huella)
+    monto = float(argumentos.get("monto") or 0) if nombre in GASTOS else None
+    return pedir(texto, lambda: funcion(**argumentos), nombre, huella, monto)
+
+
+def _correr(nombre, c, decision, funcion, argumentos):
+    try:
+        resultado = funcion(**argumentos)
+    except Exception as e:
+        auditar(nombre, c, decision, f"ERROR: {e}")
+        raise
+    auditar(nombre, c, decision, resultado)
+    return resultado
+
+
+# --- Kill switch ---
+
+_PARAR = re.compile(r"(?:casper,?\s+)?(?:detente|para todo|deten todo)(?:\s+casper)?[.!]*")
+
+
+def es_parar(texto):
+    return bool(_PARAR.fullmatch((texto or "").strip()))
+
+
+def parar():
+    # Detiene el turno en curso (el bucle lo mira antes de cada paso y la
+    # puerta no deja correr nada más) y cancela lo que esperaba un «si».
+    parada.set()
+    cancelada = pendiente["nombre"] if pendiente["funcion"] is not None else None
+    if cancelada:
+        auditar(pendiente["herramienta"] or cancelada, CONFIRMAR, "no", "cancelada al parar")
+        _limpiar()
+    auditar("detente", "", "detenida", "David pidió parar")
+    return informe_parada(cancelada)
+
+
+def informe_parada(cancelada=None):
+    filas = [f for f in registros(turno["desde"]) if f[2] != "detente"]
+    hechas = [f"{h} ({r[:80]})" for _, _, h, _, d, r in filas if d in ("automática", "sí", "política")]
+    lineas = ["Me detuve."]
+    lineas.append("Alcancé a ejecutar: " + "; ".join(hechas) + "." if hechas
+                  else "No alcancé a ejecutar nada.")
+    if cancelada:
+        lineas.append(f"Cancelé lo que esperaba tu sí: {cancelada}.")
+    return " ".join(lineas)
+
+
+# --- «¿Qué has hecho hoy?» ---
+
+_FRASE = {
+    "automática": "usé {h}",
+    "sí": "{h}: me diste el sí y lo hice → {r}",
+    "no": "{h}: no lo hice ({r})",
+    "bloqueada": "{h}: lo rechacé, está bloqueado ({r})",
+    "detenida": "{h}: paré porque me lo pediste",
+    "duplicada": "{h}: me lo pidieron repetido y no lo dupliqué",
+    "política": "{h}: lo hice por tu regla del proyecto → {r}",
+}
+MAX_LINEAS_HOY = 30
+
+
+def resumen_hoy():
+    filas = registros(dia=f"{datetime.now():%Y-%m-%d}")
+    if not filas:
+        return "Hoy no he usado ninguna herramienta todavía. Nada que confesar."
+    lineas = [f"- {fecha[11:16]} · " + (_FRASE.get(d) or "{h}: " + str(d)).format(h=h, r=r[:100])
+              for _, fecha, h, _, d, r in filas[-MAX_LINEAS_HOY:]]
+    extra = len(filas) - MAX_LINEAS_HOY
+    cabeza = f"Hoy tomé {len(filas)} decisiones con herramientas"
+    cabeza += f" (te muestro las últimas {MAX_LINEAS_HOY}):" if extra > 0 else ":"
+    return cabeza + "\n" + "\n".join(lineas)

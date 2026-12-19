@@ -894,7 +894,11 @@ def test_fallback_llm_herramienta(monkeypatch, tmp_path):
         return ejecutores["borrar_nota"](numero=1)
 
     monkeypatch.setattr(main, "responder_llm", _cerebro)
-    assert main.process_message("deshazte de la primera nota") == "Nota borrada: primera"
+    # Fase 20: borrar es CONFIRMAR; nada se borra sin el «si» de David.
+    assert main.process_message("deshazte de la primera nota").startswith(
+        "¿Seguro que quieres borrar la nota 1: «primera»?")
+    assert "primera" in main.cmd_ver_notas()
+    assert main.process_message("si") == "Nota borrada: primera"
     assert "segunda" in main.cmd_ver_notas()
 
 
@@ -917,7 +921,8 @@ def test_ejecutores_llm(monkeypatch, tmp_path):
     assert main.EJECUTORES_LLM["calcular"](expresion="2 + 3") == "5"
     assert main.EJECUTORES_LLM["azar"](minimo=1, maximo=1) == "Número al azar: 1"
     assert "guardada" in main.EJECUTORES_LLM["nota"](texto="comprar leche")
-    assert "borrada" in main.EJECUTORES_LLM["borrar_nota"](numero=1)
+    assert "borrar la nota 1" in main.EJECUTORES_LLM["borrar_nota"](numero=1)
+    assert "borrada" in main.cmd_si()
     # recuerdame reconstruye la frase que cmd_recordar ya sabe parsear.
     timers = []
     class FakeTimer:

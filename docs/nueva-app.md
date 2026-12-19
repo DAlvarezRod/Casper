@@ -54,7 +54,12 @@ herramienta("notion_crear", "Crea una página. NO la crea al instante: "
 
 Casper preguntará "¿Seguro que quieres crear en Notion la página «…»?" y
 solo llamará a `self.crear` si David responde `si`. No tienes que
-programar la confirmación: la pone el registro.
+programar la confirmación: la pone el motor de juicio (`src/juicio.py`).
+
+**Clase de permiso (Fase 20):** toda herramienta nueva nace CONFIRMAR, incluso
+las de solo lectura: pediría sí/no hasta que la clasifiques. Las de lectura
+añádelas como `AUTOMATICA` en `CLASES` de `src/juicio.py`; las de escritura,
+como `CONFIRMAR`. Nunca hagas AUTOMATICA algo que envía, crea o borra.
 
 **Privacidad (cerebro autónomo):** si una herramienta **lee datos personales**
 (correos, documentos, mensajes, notas de David), añade su nombre a

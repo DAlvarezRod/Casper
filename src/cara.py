@@ -34,6 +34,7 @@ import agente  # noqa: E402
 import avatar  # noqa: E402
 import cerebro  # noqa: E402
 import diseno as d  # noqa: E402
+import juicio  # noqa: E402
 import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
 import ojos  # noqa: E402
@@ -603,8 +604,10 @@ class Cara:
                  font=self.F("titulo", 13, "bold")).pack(side="left", padx=(18, 6))
         tk.Label(barra, text="// OBSIDIAN", bg=d.CARBON, fg=d.ACERO,
                  font=self.F("tecnica", 8)).pack(side="left", padx=(0, 18))
-        self.lbl_operativo = tk.Label(barra, bg=d.CARBON, fg=d.PLATA, font=self.F("indicador", 11))
+        self.lbl_operativo = tk.Label(barra, bg=d.CARBON, fg=d.PLATA, font=self.F("indicador", 11),
+                                      cursor="hand2")
         self.lbl_operativo.pack(side="left")
+        self.lbl_operativo.bind("<Button-1>", lambda e: self.parar_todo())  # Fase 20: freno
         self.marca_actividad = tk.Frame(barra, bg=d.CARBON, width=6, height=6)
         self.marca_actividad.pack(side="left", padx=8)
         # Controles de ventana (de derecha a izquierda).
@@ -668,6 +671,17 @@ class Cara:
         activo = self.ocupado or self.estado == "escuchando"
         self.marca_actividad.config(bg=(d.ROJO_VIVO if self.forma == "industrial" else d.BLANCO)
                                     if activo and int(time.perf_counter() * 2) % 2 else d.CARBON)
+
+    def parar_todo(self):
+        # Kill switch (Fase 20). Con un turno en curso, el bucle se frena en
+        # el siguiente paso y ese turno responde qué alcanzó a hacer; sin
+        # turno, Casper lo cuenta ya (y cancela un sí/no pendiente).
+        informe = juicio.parar()
+        self._anotar("freno: David pidió parar")
+        if not self.ocupado:
+            self._chat("casper", informe)
+            self._listo()
+        self._pintar_barra()
 
     def detener(self, clave):
         # Los indicadores de privacidad se pueden detener desde la barra.
@@ -765,8 +779,10 @@ class Cara:
         self.lbl_recuerdo.pack()
         self.lbl_reloj = tk.Label(v, bg=d.NEGRO, fg=d.PLATA, font=self.F("indicador", 12))
         self.lbl_reloj.pack(pady=(2, 0))
-        self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9))
+        self.lbl_estado = tk.Label(v, bg=d.NEGRO, fg=d.ACERO, font=self.F("tecnica", 9),
+                                   cursor="hand2")
         self.lbl_estado.pack(pady=(2, 14))
+        self.lbl_estado.bind("<Button-1>", lambda e: self.parar_todo())  # Fase 20: freno
         # Fase 23 (ronda 2): la vista en vivo del chat, con el HUD de landmarks.
         # Se coloca entre el rostro y el chat solo durante la sesión; un clic la oculta.
         self.vista_vivo = tk.Label(v, bg=d.NEGRO, highlightthickness=1,
@@ -979,6 +995,12 @@ class Cara:
 
     def enviar(self, texto=None, hablar=False):
         texto = (texto if texto is not None else self.entrada.get()).strip()
+        if self.ocupado and juicio.es_parar(casper.normalize_text(texto)):
+            # Fase 20: con un turno en curso, «detente» no espera turno: frena.
+            self.entrada.delete(0, "end")
+            self._chat("tu", texto)
+            self.parar_todo()
+            return
         if not texto or self.ocupado:
             return
         self.entrada.delete(0, "end")

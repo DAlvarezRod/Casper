@@ -24,6 +24,7 @@ import unicodedata
 
 import avatar
 import cerebro
+import juicio
 import vivo
 
 MAX_PASOS = 5
@@ -65,6 +66,8 @@ REGLAS_AGENTE = (
     "Si una herramienta responde «¿Seguro que quieres…?», la acción NO se ha hecho "
     "todavía (enviar un correo, crear un evento, cambiar una lista): muéstrale a David "
     "lo que propones y dile que responda «si» o «no». Nunca digas que ya se hizo.\n"
+    "Si una herramienta responde que está bloqueada, dilo sin rodeos y no ofrezcas hacerlo "
+    "con un «si»: esa decisión no es tuya ni de David por chat, es del código.\n"
     "Si usaste varias herramientas, termina diciendo en una frase qué hiciste "
     "(por ejemplo: «Revisé tus notas, busqué los temas en Wikipedia y guardé el "
     "plan en tus tareas»)."
@@ -502,6 +505,8 @@ def _avisar(hecho, modelos):
 def _turno(conv, ejecutores, max_pasos):
     hecho, fallos, pasos = [], {}, 0
     while True:
+        if juicio.parada.is_set():  # Fase 20: «detente» frena antes del siguiente paso
+            return juicio.informe_parada()
         final = pasos >= max_pasos
         try:
             texto, llamadas = conv.preguntar(pasos, final)
@@ -521,6 +526,8 @@ def _turno(conv, ejecutores, max_pasos):
             return _lo_que_hice(hecho) if hecho else None
         resultados = []
         for nombre, argumentos in llamadas:
+            if juicio.parada.is_set():
+                return juicio.informe_parada()
             if pasos >= max_pasos:
                 resultados.append((nombre, "ERROR: no se ejecutó, se agotó el presupuesto de pasos."))
                 continue
