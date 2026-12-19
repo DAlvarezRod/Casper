@@ -329,6 +329,6 @@ def resumen_hoy():
     lineas = [f"- {fecha[11:16]} · " + (_FRASE.get(d) or "{h}: " + str(d)).format(h=h, r=r[:100])
               for _, fecha, h, _, d, r in filas[-MAX_LINEAS_HOY:]]
     extra = len(filas) - MAX_LINEAS_HOY
-    cabeza = f"Hoy tomé {len(filas)} decisiones con herramientas"
+    cabeza = f"Hoy tomé {len(filas)} {'decisión' if len(filas) == 1 else 'decisiones'} con herramientas"
     cabeza += f" (te muestro las últimas {MAX_LINEAS_HOY}):" if extra > 0 else ":"
     return cabeza + "\n" + "\n".join(lineas)

@@ -81,10 +81,19 @@ def strip_accents(text):
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
+CORREO = re.compile(r"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)")
+
+
 def normalize_text(text):
     # .lower() pasa el input a minusculas.
     # .strip() elimina los espacios al inicio y al final.
-    text = text.lower().strip()
+    # Las direcciones de correo pasan intactas: la limpieza de abajo les
+    # quitaba la @ y partía «mcdza03» en «mcdza 03».
+    partes = CORREO.split(text.lower().strip())
+    return "".join(p if i % 2 else _normalizar_trozo(p) for i, p in enumerate(partes))
+
+
+def _normalizar_trozo(text):
     # Quitamos los acentos ANTES de comparar con los comandos,
     # asi "Quien eres?" coincide con "quien eres".
     text = strip_accents(text)
