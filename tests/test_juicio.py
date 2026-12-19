@@ -1,6 +1,7 @@
 # Pruebas del motor de juicio (Fase 20). casper.db va a tmp (conftest) y
 # ninguna herramienta toca nada real: los ejecutores son funciones falsas.
 import copy
+import json
 
 import pytest
 
@@ -269,6 +270,27 @@ def test_que_has_hecho_hoy_en_lenguaje_claro():
     assert "usé calcular" in r
     assert "borrar_nota: me diste el sí y lo hice → Nota borrada: x" in r
     assert "modificar_permisos: lo rechacé" in r
+
+
+def test_una_sola_decision_va_en_singular():
+    _proteger(calcular=lambda expresion: "5")["calcular"](expresion="2+3")
+    assert main.process_message("que has hecho hoy").startswith("Hoy tomé 1 decisión con herramientas:")
+
+
+@pytest.mark.parametrize("direccion", ["mcdza03@gmail.com", "david.alvarez03@gmail.com"])
+def test_regresion_correo_dictado_llega_intacto(monkeypatch, direccion):
+    # Error real: «mcdza03@gmail.com» llegaba como «mcdza 03gmail.com»
+    # (la normalización quitaba la @ y partía letras de números).
+    assert direccion in main.normalize_text(f"Escríbele a {direccion} que ya llegué")
+    enviados = []
+    monkeypatch.setitem(main.EJECUTORES_LLM, "correo_redactar", juicio.proteger(
+        {"correo_redactar": lambda **kw: enviados.append(kw) or "Correo enviado."})["correo_redactar"])
+    vistos = _gemini(monkeypatch, [_llama("correo_redactar", para=direccion, asunto="x", cuerpo="ya llegué"),
+                                   _dice("¿Lo envío? Responde si o no.")])
+    main.process_message(main.normalize_text(f"mandale un correo a {direccion} diciendo que ya llegué"))
+    assert direccion in json.dumps(vistos[0]["contents"], ensure_ascii=False)  # el modelo la leyó entera
+    assert main.process_message("si") == "Correo enviado."
+    assert enviados[0]["para"] == direccion
 
 
 def test_la_auditoria_vive_en_la_db_de_pruebas(tmp_path):
