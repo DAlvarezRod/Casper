@@ -44,6 +44,7 @@ import memoria
 import boveda
 import perfil
 import skills
+import ejecucion
 
 try:
     # pyautogui necesita un entorno gráfico para importarse.
@@ -85,15 +86,19 @@ def strip_accents(text):
     return "".join(c for c in decomposed if not unicodedata.combining(c))
 
 
-CORREO = re.compile(r"([\w.+-]+@[\w-]+(?:\.[\w-]+)+)")
+CORREO = r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+"
+# Fase 26: rutas de Windows (C:\..., o entre comillas si llevan espacios).
+RUTA = r'"[a-z]:[\\/][^"]*"|\b[a-z]:[\\/](?:[^\s"]*[^\s".,;:!?)])?'
+INTACTOS = re.compile(f"({CORREO}|{RUTA})")
 
 
 def normalize_text(text):
     # .lower() pasa el input a minusculas.
     # .strip() elimina los espacios al inicio y al final.
     # Las direcciones de correo pasan intactas: la limpieza de abajo les
-    # quitaba la @ y partía «mcdza03» en «mcdza 03».
-    partes = CORREO.split(text.lower().strip())
+    # quitaba la @ y partía «mcdza03» en «mcdza 03». Las rutas, igual: sin
+    # esto «C:\Proyectos\x» llegaba como «cproyectosx».
+    partes = INTACTOS.split(text.lower().strip())
     return "".join(p if i % 2 else _normalizar_trozo(p) for i, p in enumerate(partes))
 
 
@@ -1078,6 +1083,38 @@ def _agregar_perfil(texto):
     return f"Agregado a tu perfil, en «{perfil.agregar(texto)}»: {texto}"
 
 
+# --- Fase 26: proyectos (POLITICA por carpeta, en casper.db) ---
+# Solo David los registra, por comando: el modelo no tiene herramienta para
+# cambiar permisos. Dentro de un proyecto, crear/editar archivos y documentos,
+# crear ramas y correr tests es automático; borrar sigue pidiendo sí/no.
+
+def cmd_registrar_proyecto(ruta):
+    ruta = ruta.strip().strip('"')
+    if not re.match(r"[a-z]:[\\/]", ruta) or not os.path.isdir(ruta):
+        return "Uso: registra proyecto C:\\ruta\\de\\la\\carpeta (una carpeta que exista)."
+    if juicio.ruta_vital(ruta) or any(juicio.dentro(ruta, p) for p in juicio.rutas_propias()):
+        return "Esa carpeta está bloqueada en mi código; no la registro."
+    clave = juicio.registrar_proyecto(ruta)
+    aviso = ("" if juicio.dentro(ruta, ejecucion.PROYECTOS_BASE) else
+             f" Ojo: está fuera de {ejecucion.PROYECTOS_BASE}, así que editar archivos que ya existen "
+             "seguirá pidiendo tu código.")
+    return (f"Proyecto registrado: {clave}. Ahí creo y edito archivos y documentos, creo ramas y "
+            f"corro tests sin preguntarte; borrar sigue pidiendo sí/no.{aviso}")
+
+
+def cmd_quitar_proyecto(ruta):
+    if juicio.quitar_proyecto(ruta.strip().strip('"')):
+        return "Listo, ya no es un proyecto: vuelvo a preguntarte antes de tocar esa carpeta."
+    return "Esa carpeta no estaba registrada como proyecto."
+
+
+def cmd_proyectos():
+    lista = juicio.proyectos()
+    if not lista:
+        return "No hay proyectos registrados. Usa: registra proyecto C:\\ruta\\de\\la\\carpeta"
+    return "Tus proyectos registrados:\n" + "\n".join(f"- {p}" for p in lista)
+
+
 def _actualizar_hecho(message):
     # «mi color favorito es el rojo» con «...azul» guardado: se reemplaza en
     # código (no basta con que el modelo diga «anotado») y la respuesta lo dice.
@@ -1250,6 +1287,8 @@ COMMANDS = {
     "escuchar": cmd_escuchar,
     "salir": cmd_salir,
     # Fase 20: la auditoría del juicio, en lenguaje claro.
+    "proyectos": cmd_proyectos,
+    "mis proyectos": cmd_proyectos,
     "que has hecho hoy": cmd_que_has_hecho,
     "que hiciste hoy": cmd_que_has_hecho,
 }
@@ -1277,6 +1316,10 @@ ARG_COMMANDS = {
     "olvida": cmd_olvida,
     "recuerdame": cmd_recordar,
     "recordar": cmd_recordar,
+    "registra proyecto": cmd_registrar_proyecto,
+    "registrar proyecto": cmd_registrar_proyecto,
+    "quita proyecto": cmd_quitar_proyecto,
+    "quitar proyecto": cmd_quitar_proyecto,
     "agrega a mi perfil": cmd_agregar_perfil,
     "agregar a mi perfil": cmd_agregar_perfil,
     "anade a mi perfil": cmd_agregar_perfil,
@@ -1320,6 +1363,7 @@ SOLO_DESPACHADOR = {
     cmd_dolar, cmd_noticias, cmd_captura, cmd_donde_captura,
     cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda, cmd_que_has_hecho,
     cmd_agregar_perfil,  # Fase 25
+    cmd_registrar_proyecto, cmd_quitar_proyecto, cmd_proyectos,  # Fase 26: permisos, solo David
 }
 
 
@@ -1390,12 +1434,33 @@ def _en_vivo(message):
     return vivo.quitar_avisos() if accion == "sin_avisos" else vivo.guardar_fotograma()
 
 
+AVISO_CODIGO = ("Ese mensaje trae tu código de aprobación. No se lo paso al modelo ni lo guardo en "
+                "el historial; ahora no hay ninguna acción esperándolo.")
+
+
+def _con_codigo(message):
+    # Fase 26: un mensaje con el código de aprobación se atiende aquí y nunca
+    # llega al modelo (memoria.guardar_turno lo oculta del historial).
+    pendiente = juicio.pendiente["funcion"] is not None
+    con_si = message.startswith("si ")
+    if pendiente and juicio.pendiente["codigo"] and con_si:
+        return juicio.si(codigo=message[3:])  # equivocado: cancela y queda en la auditoría
+    if juicio.contiene_codigo(message):
+        if pendiente and (con_si or juicio.codigo_ok(message)):
+            return juicio.si(codigo=message[3:] if con_si else message)
+        return AVISO_CODIGO
+    return None
+
+
 def process_message(message):
     # Fase 20: «detente» / «para todo» no es un turno nuevo: frena el que
     # corre (si lo hay), cancela el sí/no pendiente y cuenta qué alcanzó a hacer.
     if juicio.es_parar(strip_accents((message or "").lower())):
         return juicio.parar()
     juicio.nuevo_turno()
+    con_codigo = _con_codigo(message)
+    if con_codigo is not None:
+        return con_codigo
     # Fase 15: las herramientas de ojos solo capturan si ESTE mensaje lo pide.
     # El permiso dura lo que dura el turno: fuera de él (temporizadores,
     # recordatorios) no hay mensaje y nunca se captura.
@@ -1589,6 +1654,15 @@ EJECUTORES_LLM = {
         boveda.crear_nota(titulo, contenido, carpeta),
     "boveda_editar_nota": lambda nota, contenido: boveda.editar_nota(nota, contenido),
     "boveda_borrar_nota": lambda nota: boveda.borrar_nota(nota),
+    # Fase 26: motor de ejecución (ejecucion.py).
+    "ejecutar_python": ejecucion.ejecutar_python,
+    "archivo_leer": ejecucion.leer_archivo,
+    "archivo_escribir": ejecucion.escribir_archivo,
+    "archivo_borrar": ejecucion.borrar,
+    "repo_rama": ejecucion.repo_rama,
+    "repo_revisar": ejecucion.repo_revisar,
+    "documento_crear": ejecucion.documento_crear,
+    "documento_sobrescribir": ejecucion.documento_sobrescribir,
 }
 # Fase 13: Gmail, Calendar, Drive, Spotify y GitHub.
 EJECUTORES_LLM.update(conectores.ejecutores())
@@ -1614,7 +1688,19 @@ EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
     "cancelar_recordatorio": _propuesta_borrar(RECORDATORIOS_PATH, "cancelar el recordatorio"),
     "boveda_editar_nota": boveda.propuesta_editar,
     "boveda_borrar_nota": boveda.propuesta_borrar,
+    "ejecutar_python": ejecucion.propuesta_python,
+    "archivo_escribir": ejecucion.propuesta_escribir,
+    "archivo_borrar": ejecucion.propuesta_borrar,
+    "documento_sobrescribir": ejecucion.propuesta_sobrescribir,
+}, reforzadas={
+    # Fase 26: sí + código de David (CASPER_CODIGO).
+    "ejecutar_python": ejecucion.reforzada_python,
+    "archivo_escribir": ejecucion.reforzada_escribir,
+    "archivo_borrar": ejecucion.reforzada_borrar,
+    "documento_sobrescribir": ejecucion.reforzada_escribir,
 })
+# El código de aprobación se compara normalizado igual que llegan los mensajes.
+juicio.normalizar_codigo = normalize_text
 
 # Fase 27: el verificador del plan relee el archivo antes de dar una tarea por hecha.
 cognitivo.verificadores.update({

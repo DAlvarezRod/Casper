@@ -237,7 +237,8 @@ def test_herramientas_excluidas_no_estan_en_el_bucle():
     # Fase 14: + investigar (una sola herramienta nueva).
     # Fase 15: + ver_pantalla y ver_camara (dos nuevas, nada más).
     import conectores
-    assert len(nombres) == 24 + len(conectores.definiciones()) + 1 + 2 + 5  # + bóveda (Fase 25)
+    # + bóveda (Fase 25) + motor de ejecución (Fase 26: 8).
+    assert len(nombres) == 24 + len(conectores.definiciones()) + 1 + 2 + 5 + 8
     assert {"investigar", "ver_pantalla", "ver_camara"} <= nombres
     assert not nombres & EXCLUIDAS
     assert not {t["function"]["name"] for t in agente._HERRAMIENTAS_OLLAMA} & EXCLUIDAS
@@ -599,7 +600,8 @@ def test_nemotron_recibe_todas_las_herramientas_del_bucle(monkeypatch):
     assert {"investigar", "wikipedia", "correo_leer", "calendario_eventos",
             "musica_reproducir", "github_issues", "drive_leer",
             "ver_pantalla", "ver_camara"} <= nemotron  # Fase 15
-    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 51  # + 5 de la bóveda (Fase 25)
+    # + 5 de la bóveda (Fase 25) + 8 del motor de ejecución (Fase 26).
+    assert len(nemotron) == len(cerebro.DEFINICIONES_HERRAMIENTAS) == 59
 
 
 # --- Gemini saturado (HTTP 503): un reintento y, si persiste, Nemotron ---

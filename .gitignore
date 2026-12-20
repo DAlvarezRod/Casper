@@ -29,3 +29,6 @@ preferencias.json
 # bóveda de Obsidian antes de editarlas. NUNCA en git.
 PERFIL.md
 respaldos_boveda/
+# Fase 26: el sandbox de scripts y las copias de lo que Casper edita o borra.
+sandbox/
+respaldos_ejecucion/

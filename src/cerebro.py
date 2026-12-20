@@ -151,6 +151,43 @@ DEFINICIONES_HERRAMIENTAS += [
     _herramienta("boveda_borrar_nota", "Borra una nota de la bóveda (pide sí/no; guarda copia).",
                  {"nota": _texto("Título o ruta de la nota.")}, ["nota"]),
 ]
+# Fase 26: motor de ejecución (ejecucion.py). Rutas siempre completas (C:\...).
+# Lo que pide sí/no o sí + código lo decide juicio.py, no estas descripciones.
+_RUTA = _texto("Ruta completa, p. ej. C:\\Proyectos\\demo\\app.py.")
+DEFINICIONES_HERRAMIENTAS += [
+    _herramienta("ejecutar_python", "Corre un script de Python en el sandbox de Casper (carpeta "
+                 "aislada, con red) y devuelve su salida. Límite de 30 s por defecto. Si el script "
+                 "lee o escribe fuera del sandbox, pide el sí de David con su código.",
+                 {"codigo": _texto("El código Python completo."),
+                  "tiempo": _numero("Segundos máximos (por defecto 30, máximo 300)."),
+                  "fuera_del_sandbox": {"type": "boolean", "description": "true SOLO si el script "
+                                        "debe tocar archivos fuera del sandbox (pide código)."}},
+                 ["codigo"]),
+    _herramienta("archivo_leer", "Lee un archivo de texto o lista una carpeta del computador.",
+                 {"ruta": _RUTA}, ["ruta"]),
+    _herramienta("archivo_escribir", "Crea o reemplaza un archivo de texto (código, config...). En "
+                 "un repo git, primero crea una rama con repo_rama: nunca en main/master.",
+                 {"ruta": _RUTA, "contenido": _texto("El contenido completo del archivo.")},
+                 ["ruta", "contenido"]),
+    _herramienta("archivo_borrar", "Borra un archivo o carpeta (siempre pide sí/no con la ruta "
+                 "exacta y guarda copia antes).", {"ruta": _RUTA}, ["ruta"]),
+    _herramienta("repo_rama", "Crea y activa una rama nueva casper/<nombre> en un repo git para "
+                 "trabajar sin tocar main/master.",
+                 {"carpeta": _texto("Carpeta del repo, ruta completa."),
+                  "nombre": _texto("Nombre corto de la rama, p. ej. 'arreglar-login'.")},
+                 ["carpeta", "nombre"]),
+    _herramienta("repo_revisar", "Corre los tests del repo (pytest o npm test) y devuelve el diff "
+                 "de los cambios para que David lo revise. David hace commit, merge y push.",
+                 {"carpeta": _texto("Carpeta del repo, ruta completa.")}, ["carpeta"]),
+    _herramienta("documento_crear", "Crea un documento NUEVO (nunca pisa uno existente): .md, .txt, "
+                 ".pdf, .docx (Markdown: # títulos, - viñetas) o .csv/.xlsx (filas separadas por "
+                 "comas, una por línea).",
+                 {"ruta": _RUTA, "contenido": _texto("El contenido.")}, ["ruta", "contenido"]),
+    _herramienta("documento_sobrescribir", "Reemplaza un documento existente (pide sí/no y guarda "
+                 "copia antes). Mismo formato que documento_crear.",
+                 {"ruta": _RUTA, "contenido": _texto("El contenido nuevo completo.")},
+                 ["ruta", "contenido"]),
+]
 
 # Claves del contexto que son memoria privada de David: solo el prompt privado.
 PRIVADAS = ("hechos", "preferencias", "episodios", "perfil", "recuerdos", "skill", "boveda")

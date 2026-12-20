@@ -22,6 +22,7 @@ import agente
 import avatar
 import boveda
 import cerebro
+import ejecucion
 import investigacion
 import juicio
 import main
@@ -44,7 +45,7 @@ _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_P
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
                  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
                  "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING",
-                 "CASPER_LIMITE_GASTO_DIA", "CASPER_BOVEDA")
+                 "CASPER_LIMITE_GASTO_DIA", "CASPER_BOVEDA", "CASPER_CODIGO")
 
 
 def _sin_red(*args, **kwargs):
@@ -93,6 +94,10 @@ def _entorno_limpio(monkeypatch, tmp_path):
     monkeypatch.setitem(perfil._avisado, "hecho", True)
     monkeypatch.setattr(skills, "CARPETA", str(tmp_path / "skills"))
     monkeypatch.setattr(boveda, "RESPALDOS", str(tmp_path / "respaldos_boveda"))
+    # Fase 26: nunca el sandbox, los respaldos ni C:\Proyectos reales de David.
+    monkeypatch.setattr(ejecucion, "SANDBOX", str(tmp_path / "sandbox"))
+    monkeypatch.setattr(ejecucion, "RESPALDOS", str(tmp_path / "respaldos_ejecucion"))
+    monkeypatch.setattr(ejecucion, "PROYECTOS_BASE", str(tmp_path / "Proyectos"))
     # Fase 23: nunca la cámara ni la pantalla reales en vivo, ni hilos de sesión;
     # cada prueba empieza sin sesiones y los avisos no se imprimen.
     def _sin_vivo(fuente):

@@ -213,6 +213,8 @@ def borrar_hecho(numero):
 
 def guardar_turno(rol, texto):
     # rol: "usuario" o "casper". Después de guardar, poda lo viejo.
+    import juicio  # aquí y no arriba: juicio importa memoria
+    texto = juicio.ocultar_codigo(texto)  # Fase 26: el código de aprobación nunca al historial
     conn = _conectar()
     try:
         conn.execute("INSERT INTO historial (rol, texto, creado) VALUES (?, ?, ?)",

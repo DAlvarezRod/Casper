@@ -68,6 +68,8 @@ REGLAS_AGENTE = (
     "lo que propones y dile que responda «si» o «no». Nunca digas que ya se hizo.\n"
     "Si una herramienta responde que está bloqueada, dilo sin rodeos y no ofrezcas hacerlo "
     "con un «si»: esa decisión no es tuya ni de David por chat, es del código.\n"
+    "Si una acción pide aprobación reforzada, dile a David que escriba «si» seguido de su código. "
+    "Nunca le preguntes el código ni lo repitas: lo comprueba el código de Casper, no tú.\n"
     "Si usaste varias herramientas, termina diciendo en una frase qué hiciste "
     "(por ejemplo: «Revisé tus notas, busqué los temas en Wikipedia y guardé el "
     "plan en tus tareas»)."
@@ -375,11 +377,17 @@ def _lo_que_hice(hecho):
 PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "correo_redactar",
                         "calendario_eventos", "calendario_buscar", "calendario_crear",
                         "drive_buscar", "drive_leer", "ver_camara", "ver_pantalla",
-                        "boveda_buscar", "boveda_leer", "boveda_editar_nota", "boveda_borrar_nota"})
+                        "boveda_buscar", "boveda_leer", "boveda_editar_nota", "boveda_borrar_nota",
+                        # Fase 26: archivos, repos, documentos y salidas de scripts.
+                        "ejecutar_python", "archivo_leer", "archivo_escribir", "archivo_borrar",
+                        "repo_rama", "repo_revisar", "documento_crear", "documento_sobrescribir"})
 _PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
                        r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"
                        r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto|"
-                       r"perfil|boveda|obsidian|\bskill\b|mis notas")
+                       r"perfil|boveda|obsidian|\bskill\b|mis notas|"
+                       # Fase 26: una ruta o un archivo de David nunca va a Nemotron.
+                       r"\b[a-z]:[\\/]|archivo|carpeta|\brepo|sandbox|\bpdf\b|docx|xlsx|\bcsv\b|"
+                       r"excel|\bword\b")
 
 
 def usa_memoria(contexto):
