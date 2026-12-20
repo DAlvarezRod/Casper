@@ -132,6 +132,7 @@ flowchart LR
 | 22 | Embodiment: Casper as the brain inside the Salvino glasses | ⏳ |
 | 23 | Live eyes: local perception, HUD view, floating avatar | ✅ |
 | 24 | Full computer control: brightness, display, power, files, apps, devices — nothing is deleted without my OK | ⏳ |
+| 25 | Memory: PERFIL.md, contradictions and dedup in code, FTS5 recall with a context budget, skills, Obsidian vault | ✅ |
 | 27 | Cognitive Engine: plans with dependencies, a tool budget per task, verifier, resume without repeating writes | ✅ |
 | OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 

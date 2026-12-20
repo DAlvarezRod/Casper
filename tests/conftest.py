@@ -20,13 +20,16 @@ import pytest
 
 import agente
 import avatar
+import boveda
 import cerebro
 import investigacion
 import juicio
 import main
 import memoria
 import ojos
+import perfil
 import preferencias
+import skills
 import vivo
 import voz
 from conectores import base as conectores_base
@@ -41,7 +44,7 @@ _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_P
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
                  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
                  "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING",
-                 "CASPER_LIMITE_GASTO_DIA")
+                 "CASPER_LIMITE_GASTO_DIA", "CASPER_BOVEDA")
 
 
 def _sin_red(*args, **kwargs):
@@ -84,6 +87,12 @@ def _entorno_limpio(monkeypatch, tmp_path):
     # Fase 16: nunca el casper.db real. Con episodios y preferencias en él,
     # el contexto del cerebro cambiaría según los datos de David.
     monkeypatch.setattr(memoria, "DB_PATH", str(tmp_path / "casper.db"))
+    # Fase 25: nunca el PERFIL.md real, la carpeta skills/ real ni la bóveda real
+    # (CASPER_BOVEDA se borra arriba). El aviso de «sin perfil» se da por dicho.
+    monkeypatch.setattr(perfil, "RUTA", str(tmp_path / "PERFIL.md"))
+    monkeypatch.setitem(perfil._avisado, "hecho", True)
+    monkeypatch.setattr(skills, "CARPETA", str(tmp_path / "skills"))
+    monkeypatch.setattr(boveda, "RESPALDOS", str(tmp_path / "respaldos_boveda"))
     # Fase 23: nunca la cámara ni la pantalla reales en vivo, ni hilos de sesión;
     # cada prueba empieza sin sesiones y los avisos no se imprimen.
     def _sin_vivo(fuente):

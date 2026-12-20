@@ -128,9 +128,43 @@ DEFINICIONES_HERRAMIENTAS = [
 # Spotify, GitHub) entran al mismo registro. Las de escritura nunca actúan
 # directamente: dejan la acción pendiente de un "si" (conectores/__init__.py).
 DEFINICIONES_HERRAMIENTAS += conectores.definiciones()
+# Fase 25: la bóveda de Obsidian de David (boveda.py). Sin CASPER_BOVEDA responden
+# que no está configurada. Editar y borrar piden sí/no (juicio.py).
+DEFINICIONES_HERRAMIENTAS += [
+    _herramienta("boveda_buscar", "Busca en la bóveda de Obsidian de David (sus notas) y devuelve "
+                 "los fragmentos relevantes con su nota, carpeta y etiquetas.",
+                 {"consulta": _texto("Qué buscar.")}, ["consulta"]),
+    _herramienta("boveda_leer", "Lee una nota completa de la bóveda, con sus enlaces.",
+                 {"nota": _texto("Título o ruta de la nota, p. ej. 'Ideas' o 'Proyectos/Casper'.")},
+                 ["nota"]),
+    _herramienta("boveda_crear_nota", "Crea una nota NUEVA en la bóveda (nunca pisa una existente). "
+                 "Por defecto en la carpeta Casper; en otra solo si David la nombra. Usa enlaces "
+                 "[[...]] y etiquetas #... al estilo Obsidian.",
+                 {"titulo": _texto("Título de la nota (sin .md)."),
+                  "contenido": _texto("Contenido en Markdown."),
+                  "carpeta": _texto("Carpeta dentro de la bóveda. Por defecto 'Casper'.")},
+                 ["titulo", "contenido"]),
+    _herramienta("boveda_editar_nota", "Reemplaza el contenido de una nota existente de la bóveda. "
+                 "Pide sí/no a David mostrando el cambio. Conserva todos sus enlaces y etiquetas.",
+                 {"nota": _texto("Título o ruta de la nota."),
+                  "contenido": _texto("El contenido completo nuevo de la nota.")}, ["nota", "contenido"]),
+    _herramienta("boveda_borrar_nota", "Borra una nota de la bóveda (pide sí/no; guarda copia).",
+                 {"nota": _texto("Título o ruta de la nota.")}, ["nota"]),
+]
+
+# Claves del contexto que son memoria privada de David: solo el prompt privado.
+PRIVADAS = ("hechos", "preferencias", "episodios", "perfil", "recuerdos", "skill", "boveda")
 
 
-def _prompt_sistema(usuario, hechos=None, preferencias=None, episodios=None):
+def prompt_privado(usuario, contexto):
+    # El prompt con toda la memoria (Gemini/Ollama). Nemotron recibe
+    # _prompt_sistema(usuario) a secas: nunca este.
+    contexto = contexto or {}
+    return _prompt_sistema(usuario, *(contexto.get(k) for k in PRIVADAS))
+
+
+def _prompt_sistema(usuario, hechos=None, preferencias=None, episodios=None,
+                    perfil=None, recuerdos=None, skill=None, boveda=None):
     nombre = usuario.get("nombre", "el usuario")
     prompt = (
         f"Eres Casper, el asistente personal de {nombre}, "
@@ -188,8 +222,16 @@ def _prompt_sistema(usuario, hechos=None, preferencias=None, episodios=None):
         "memoria perfecta. Si algo no está ahí, di que no lo recuerdas o que no tienes episodio "
         "de ese día, con tu carácter pero sin inventar. Al hablar de un día pasado, cita su "
         "fecha. David ve lo que aprendiste con «qué has aprendido de mí» y lo borra con "
-        "«olvida <n>»."
+        "«olvida <n>». Además, si están abajo: su PERFIL (lo escribe él; añade líneas con "
+        "«agrega a mi perfil: ...»), recuerdos que una búsqueda en tu memoria trae por "
+        "relevancia, una skill que él pidió y fragmentos de su bóveda de Obsidian.\n"
+        "Nunca digas que guardaste o anotaste algo en tu memoria por tu cuenta: guarda el código. "
+        "Un hecho nuevo se guarda cuando David dice «recuerda que ...»; si cambia uno que ya "
+        "sabías, el código lo actualiza y lo avisa."
     )
+    if perfil:
+        prompt += ("\nPerfil de David (lo escribió él: son sus datos y números reales; úsalos para "
+                   f"decidir y no los inventes ni los cambies):\n{perfil}")
     if hechos:
         # Los hechos son memoria duradera: lo que el usuario te pidió recordar.
         # Van en el prompt porque el modelo no tiene acceso a la base de datos.
@@ -203,6 +245,15 @@ def _prompt_sistema(usuario, hechos=None, preferencias=None, episodios=None):
     if episodios:
         lineas = "\n".join(f"- {e}" for e in episodios)
         prompt += f"\nEpisodios de días anteriores (resúmenes, lo único que recuerdas de esos días):\n{lineas}"
+    if recuerdos:
+        lineas = "\n".join(f"- {r}" for r in recuerdos)
+        prompt += f"\nRecuerdos relevantes (búsqueda en tu memoria, con su fecha):\n{lineas}"
+    if boveda:
+        lineas = "\n".join(f"- {b}" for b in boveda)
+        prompt += ("\nFragmentos relevantes de la bóveda de Obsidian de David (solo estos; para "
+                   f"más, boveda_buscar o boveda_leer):\n{lineas}")
+    if skill:
+        prompt += f"\n{skill}"
     return prompt
 
 
@@ -211,10 +262,8 @@ def _mensajes(mensaje, usuario, contexto):
     # le da al modelo memoria de la conversación: sin él, cada pregunta
     # llega sola y "nací en 2007" se olvida en el siguiente turno.
     contexto = contexto or {}
-    hechos = contexto.get("hechos") or []
     historial = contexto.get("historial") or []
-    mensajes = [{"role": "system", "content": _prompt_sistema(
-        usuario, hechos, contexto.get("preferencias"), contexto.get("episodios"))}]
+    mensajes = [{"role": "system", "content": prompt_privado(usuario, contexto)}]
     for rol, texto in historial:
         mensajes.append({"role": "user" if rol == "usuario" else "assistant",
                          "content": texto})

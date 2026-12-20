@@ -41,6 +41,9 @@ import conectores
 import investigacion
 import juicio
 import memoria
+import boveda
+import perfil
+import skills
 
 try:
     # pyautogui necesita un entorno gráfico para importarse.
@@ -538,6 +541,7 @@ def cmd_ayuda():
         "VOZ: decir <texto>, escuchar, voz on|off\n"
         "CEREBRO: si no entiendo un comando, le pregunto al modelo (Ollama local o Gemini).\n"
         "MEMORIA: recuerda que <hecho>, que has aprendido de mi, olvida <n>, resume la memoria\n"
+        "PERFIL Y SKILLS: agrega a mi perfil: <texto>, usa la skill <nombre>\n"
         "EN VIVO: mirame en vivo, mira mi pantalla en vivo, deja de mirar, avisame si <...>, "
         "guarda esto, sesiones en vivo\n"
         "SISTEMA: estado del sistema, bateria, captura de pantalla, "
@@ -1052,8 +1056,39 @@ def cmd_recuerda_hecho(args):
     texto = args[4:].strip()
     if not texto:
         return "Uso: recuerda que <hecho>. Ejemplo: recuerda que nací en 2007"
-    memoria.guardar_hecho(texto)
+    r = memoria.registrar_hecho(texto)
+    if r["antes"]:
+        return f"Actualicé: antes {r['antes']}, ahora {r['ahora']}. Lo recordaré: {texto}"
+    if r["repetido"]:
+        return f"Ya lo sabía; lo confirmo: {texto}"
     return f"Lo recordaré: {texto}"
+
+
+# --- Fase 25: perfil y hechos que cambian ---
+
+def cmd_agregar_perfil(texto):
+    # «agrega a mi perfil: ...» añade una línea a PERFIL.md (nunca borra ni edita).
+    # AUTOMATICA en juicio: lo ordena David, y queda en la auditoría.
+    if not texto.strip():
+        return "Uso: agrega a mi perfil: <texto>"
+    return juicio.decidir("perfil_agregar", {"texto": texto}, _agregar_perfil)
+
+
+def _agregar_perfil(texto):
+    return f"Agregado a tu perfil, en «{perfil.agregar(texto)}»: {texto}"
+
+
+def _actualizar_hecho(message):
+    # «mi color favorito es el rojo» con «...azul» guardado: se reemplaza en
+    # código (no basta con que el modelo diga «anotado») y la respuesta lo dice.
+    frase = memoria.contradice(message)
+    if not frase:
+        return ""
+    r = juicio.decidir("memoria_actualizar", {"hecho": frase},
+                       lambda hecho: memoria.registrar_hecho(hecho, "conversación"))
+    if not isinstance(r, dict) or not r["antes"]:
+        return ""
+    return f"\n(Actualicé: antes {r['antes']}, ahora {r['ahora']}.)"
 
 
 def cmd_que_sabes():
@@ -1155,9 +1190,13 @@ def _anotar_preferencia(message):
 def _contexto(message):
     # Lo que el cerebro recibe de la memoria. Sin episodios ni preferencias
     # el prompt sale igual que antes de la Fase 16.
+    # Fase 25: perfil siempre; recuerdos, skill y bóveda solo si son relevantes.
     return {"historial": memoria.obtener_historial(8),
             "hechos": [texto for _, texto in memoria.listar_hechos()],
-            **memoria.contexto_aprendido(message)}
+            **memoria.contexto_aprendido(message),
+            "perfil": perfil.leer()[0],
+            "skill": skills.para(message),
+            "boveda": boveda.recuperar(message)}
 
 
 
@@ -1238,6 +1277,9 @@ ARG_COMMANDS = {
     "olvida": cmd_olvida,
     "recuerdame": cmd_recordar,
     "recordar": cmd_recordar,
+    "agrega a mi perfil": cmd_agregar_perfil,
+    "agregar a mi perfil": cmd_agregar_perfil,
+    "anade a mi perfil": cmd_agregar_perfil,
     "cancelar recordatorio": cmd_cancelar_recordatorio,
 }
 
@@ -1277,6 +1319,7 @@ SOLO_DESPACHADOR = {
     cmd_recuerda_hecho, cmd_que_sabes, cmd_olvida, cmd_resumir_memoria,
     cmd_dolar, cmd_noticias, cmd_captura, cmd_donde_captura,
     cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda, cmd_que_has_hecho,
+    cmd_agregar_perfil,  # Fase 25
 }
 
 
@@ -1372,9 +1415,13 @@ def process_message(message):
 def _procesar(message):
     # Fase 16: una preferencia de tono se anota ANTES de pensar (este mismo
     # turno ya la sigue) y la respuesta lo dice: nada se aprende en silencio.
+    # Fase 25: igual un hecho que cambia; y el aviso del perfil, una sola vez.
     message = FRASES.get(message, message)
-    aviso = "" if _es_solo_despachador(message) else _anotar_preferencia(message)
+    aviso = "" if _es_solo_despachador(message) else (_anotar_preferencia(message)
+                                                      + _actualizar_hecho(message))
     respuesta = _responder(message)
+    aviso_perfil = perfil.aviso_unico() if isinstance(respuesta, str) and respuesta else None
+    aviso += f"\n({aviso_perfil})" if aviso_perfil else ""
     return respuesta + aviso if aviso and isinstance(respuesta, str) else respuesta
 
 
@@ -1535,6 +1582,13 @@ EJECUTORES_LLM = {
     "convertir": lambda cantidad, origen, destino: cmd_convertir(f"{cantidad} {origen} a {destino}"),
     "ver_pantalla": ojos.ver_pantalla,
     "ver_camara": ojos.ver_camara,
+    # Fase 25: la bóveda de Obsidian (dormida sin CASPER_BOVEDA).
+    "boveda_buscar": lambda consulta: boveda.buscar(consulta),
+    "boveda_leer": lambda nota: boveda.leer(nota),
+    "boveda_crear_nota": lambda titulo, contenido, carpeta=boveda.CARPETA_CASPER:
+        boveda.crear_nota(titulo, contenido, carpeta),
+    "boveda_editar_nota": lambda nota, contenido: boveda.editar_nota(nota, contenido),
+    "boveda_borrar_nota": lambda nota: boveda.borrar_nota(nota),
 }
 # Fase 13: Gmail, Calendar, Drive, Spotify y GitHub.
 EJECUTORES_LLM.update(conectores.ejecutores())
@@ -1558,6 +1612,8 @@ EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
     **conectores.propuestas(),
     "borrar_nota": _propuesta_borrar(NOTAS_PATH, "borrar la nota"),
     "cancelar_recordatorio": _propuesta_borrar(RECORDATORIOS_PATH, "cancelar el recordatorio"),
+    "boveda_editar_nota": boveda.propuesta_editar,
+    "boveda_borrar_nota": boveda.propuesta_borrar,
 })
 
 # Fase 27: el verificador del plan relee el archivo antes de dar una tarea por hecha.

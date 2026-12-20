@@ -43,10 +43,15 @@ CLASES = MappingProxyType({
         "volumen", "musica_reproducir", "musica_pausar", "musica_volumen",
         # La puerta de la Fase 15 sigue en ojos.py: solo capturan si el
         # mensaje de David lo pide en este turno.
-        "ver_pantalla", "ver_camara"), AUTOMATICA),
+        "ver_pantalla", "ver_camara",
+        # Fase 25: leer la bóveda y crear notas nuevas (nunca pisan); agregar
+        # al perfil y actualizar un hecho contradicho los ordena David.
+        "boveda_buscar", "boveda_leer", "boveda_crear_nota", "perfil_agregar",
+        "memoria_actualizar"), AUTOMATICA),
     **dict.fromkeys((
         "correo_redactar", "calendario_crear", "musica_crear_lista", "musica_agregar",
-        "borrar_nota", "cancelar_recordatorio"), CONFIRMAR),
+        "borrar_nota", "cancelar_recordatorio", "boveda_editar_nota", "boveda_borrar_nota"),
+        CONFIRMAR),
     # Nombres reservados: si alguna vez existen (o el modelo los inventa), no corren.
     **dict.fromkeys((
         "modificar_permisos", "leer_credenciales", "desactivar_auditoria",
