@@ -326,9 +326,23 @@ def resumen_hoy():
     filas = registros(dia=f"{datetime.now():%Y-%m-%d}")
     if not filas:
         return "Hoy no he usado ninguna herramienta todavía. Nada que confesar."
-    lineas = [f"- {fecha[11:16]} · " + (_FRASE.get(d) or "{h}: " + str(d)).format(h=h, r=r[:100])
-              for _, fecha, h, _, d, r in filas[-MAX_LINEAS_HOY:]]
-    extra = len(filas) - MAX_LINEAS_HOY
-    cabeza = f"Hoy tomé {len(filas)} {'decisión' if len(filas) == 1 else 'decisiones'} con herramientas"
+    # Las marcas de cognitivo («plan 3 · tarea 2», en curso/hecha/fallida)
+    # abren y cierran un bloque: lo que corre dentro va sangrado bajo su tarea.
+    lineas, tarea, decisiones = [], None, 0
+    for _, fecha, h, _, d, r in filas:
+        if h.startswith("plan ") and " · tarea " in h:
+            if d == "en curso":
+                lineas.append(f"- {fecha[11:16]} · {h}: {r[:100]}")
+                tarea = h
+            else:
+                lineas.append(f"- {fecha[11:16]} · {h}: {d} → {r[:100]}")
+                tarea = None if tarea == h else tarea
+            continue
+        decisiones += 1
+        lineas.append(("    " if tarea else "") + f"- {fecha[11:16]} · "
+                      + (_FRASE.get(d) or "{h}: " + str(d)).format(h=h, r=r[:100]))
+    extra = len(lineas) - MAX_LINEAS_HOY
+    lineas = lineas[-MAX_LINEAS_HOY:]
+    cabeza = f"Hoy tomé {decisiones} {'decisión' if decisiones == 1 else 'decisiones'} con herramientas"
     cabeza += f" (te muestro las últimas {MAX_LINEAS_HOY}):" if extra > 0 else ":"
     return cabeza + "\n" + "\n".join(lineas)

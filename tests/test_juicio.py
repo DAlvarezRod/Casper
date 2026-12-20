@@ -305,3 +305,33 @@ def test_conector_sin_cuenta_no_deja_nada_pendiente():
     r = main.EJECUTORES_LLM["correo_redactar"](para="a@b.c", asunto="x", cuerpo="y")
     assert r.startswith("ERROR: Gmail no está conectado")
     assert juicio.pendiente["funcion"] is None
+
+
+@pytest.mark.parametrize("mensaje", ["ver notas y qué has hecho hoy",
+                                     "Ver notas y ¿qué has hecho hoy?",
+                                     "ver notas y que has hecho hoy"])
+def test_regresion_que_has_hecho_combinado_lee_la_auditoria_real(monkeypatch, mensaje):
+    # Error real: «ver notas y qué has hecho hoy» llegaba entero al modelo,
+    # que narraba la auditoría de memoria en vez de leer juicio.
+    pedidos = []
+    monkeypatch.setattr(main.cognitivo, "atender", lambda *a, **k: None)
+    monkeypatch.setattr(main.agente, "pensar",
+                        lambda m, *a, **k: pedidos.append(m) or "Tus notas: comprar pan.")
+    juicio.auditar("plan 1 · tarea 1", "", "en curso", "investiga a")
+    juicio.auditar("wikipedia", juicio.AUTOMATICA, "automática", "Sobre a.")
+    juicio.auditar("plan 1 · tarea 1", "", "hecha", "Sobre a.")
+    juicio.auditar("calcular", juicio.AUTOMATICA, "automática", "5")
+    r = main.process_message(main.normalize_text(mensaje))
+    assert pedidos == ["ver notas"]  # el modelo solo ve la otra petición
+    assert r.startswith("Tus notas: comprar pan.")
+    assert "Hoy tomé 2 decisiones con herramientas:" in r
+    lineas = r.splitlines()
+    assert any(l.endswith("plan 1 · tarea 1: investiga a") for l in lineas)
+    assert any(l.startswith("    - ") and "usé wikipedia" in l for l in lineas)  # dentro de su tarea
+    assert any(l.startswith("- ") and "usé calcular" in l for l in lineas)  # fuera del plan
+
+
+def test_que_has_hecho_hoy_con_signos_y_acentos_sin_otra_peticion(monkeypatch):
+    monkeypatch.setattr(main.agente, "pensar", lambda *a, **k: "narración inventada")
+    r = main.process_message(main.normalize_text("Casper, ¿qué has hecho hoy?"))
+    assert "ninguna herramienta" in r and "narración" not in r
