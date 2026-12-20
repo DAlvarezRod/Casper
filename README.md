@@ -24,9 +24,11 @@ Casper is the same character in four forms, not four skins: the face changes on 
 
 Everything listed here exists in the code and is covered by tests. Where something is unfinished, it says so.
 
-- **Agent loop.** Every message goes to a plan → act → observe loop (up to 5 steps) over 46 tools. A tool that fails comes back to the model as an error to report, never as an invented result. If no model is reachable, a deterministic command dispatcher answers instead, offline.
+- **Agent loop.** Every message goes to a plan → act → observe loop (up to 5 steps) over 59 tools. A tool that fails comes back to the model as an error to report, never as an invented result. If no model is reachable, a deterministic command dispatcher answers instead, offline.
 - **Plans for bigger errands (Cognitive Engine).** A request with several actions («investiga X, resúmelo y anótalo») is split into up to 8 tasks with dependencies; independent tasks run two at a time, each one a normal agent turn with its own budget of 5 tools. The plan is saved in `casper.db`, shown when it starts, checked task by task, replanned once if a task fails, and resumed with «continúa». Simple chat never goes through it.
 - **Judgment before every tool (Judgment Engine).** Each tool call, whoever asks for it, goes through a permission gate in code, not in the prompt, and every decision is written to an audit log. «¿Qué has hecho hoy?» reads that log, grouped by plan task — even inside another request («ver notas y qué has hecho hoy»). «Detente» stops everything mid-turn. Details in *Design rules*.
+- **Hands on the computer (Execution Engine).** Casper runs Python in an isolated `sandbox/` folder (30 s limit, output captured, network allowed; «detente» kills the process), reads any file, and works in the folders I register («registra proyecto C:\Proyectos\x»): there it creates and edits files and documents (Markdown, txt, PDF, csv, xlsx, docx) without asking. In a git repo it works on a new `casper/...` branch — never on main/master — runs the tests and shows me the diff; committing, merging and pushing stay mine. Deleting always asks with the exact path and keeps a backup. `C:\Windows`, `Program Files`, other users' profiles, `.env`/credentials and Casper's own code and audit log are blocked in code.
+- **A secret approval code.** Sensitive actions — a script that leaves the sandbox or would send file contents to the network, editing outside `C:\Proyectos`, deleting outside a known project — need «si» *plus* the code I set in `.env` (`CASPER_CODIGO`). It is compared by hash in code, never reaches a model or the chat history, and a wrong code cancels the action and is logged. Without the code configured, those actions are blocked.
 - **Autonomous brain.** There is no model picker: Casper chooses per message.
 
   | The task | Model |
@@ -133,43 +135,17 @@ flowchart LR
 | 23 | Live eyes: local perception, HUD view, floating avatar | ✅ |
 | 24 | Full computer control: brightness, display, power, files, apps, devices — nothing is deleted without my OK | ⏳ |
 | 25 | Memory: PERFIL.md, contradictions and dedup in code, FTS5 recall with a context budget, skills, Obsidian vault | ✅ |
+| 26 | Execution Engine: Python sandbox, work in registered folders and repos (branch + tests + diff), documents, approval code for sensitive actions | ✅ |
 | 27 | Cognitive Engine: plans with dependencies, a tool budget per task, verifier, resume without repeating writes | ✅ |
 | OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 
-## Run it
+## Running it
 
-**Requirements:** Windows 10/11 and Python 3.14 (what CI uses). A webcam and a microphone are optional.
-
-```powershell
-git clone https://github.com/DAlvarezRod/Casper.git
-cd Casper
-py -3.14 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
-copy .env.example .env
-```
-
-Then put your keys in `.env`. All of them have a free tier, and Casper runs with any subset:
-
-| Key | What it unlocks | Where to get it |
-|---|---|---|
-| `GEMINI_API_KEY` | The main brain and all vision | [Google AI Studio](https://aistudio.google.com/app/apikey) |
-| `NVIDIA_API_KEY` | Nemotron for hard reasoning and as a fallback | [build.nvidia.com](https://build.nvidia.com/) |
-| `TAVILY_API_KEY` | Web research | [app.tavily.com](https://app.tavily.com/) |
-| — | Fully local brain, no key | [Ollama](https://ollama.com) + `ollama pull qwen2.5:3b` |
-
-Read the free-tier terms before you rely on them: on Gemini's free tier Google may use what you send to improve its products, and NVIDIA's trial logs inputs and outputs. That is why personal data is routed the way it is (see *Design rules*). Connecting Gmail, Calendar, Drive, Spotify and GitHub takes one command per service: [docs/conectar-cuentas.md](docs/conectar-cuentas.md).
-
-```powershell
-.venv\Scripts\python src\cara.py            # the face (tray app)
-.venv\Scripts\python src\main.py            # the CLI
-.venv\Scripts\python src\main.py --briefing # write today's briefing and exit
-```
-
-The MediaPipe models (~17 MB) download themselves the first time you start a live camera session.
+Personal project — not intended for others to run (yet). It is built around my own accounts, keys and machine, so there are no setup instructions here.
 
 ## Tests
 
-527 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+583 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
 
 ```powershell
 .venv\Scripts\python -m pytest
@@ -182,6 +158,7 @@ The MediaPipe models (~17 MB) download themselves the first time you start a liv
 - While the Google app stays in "testing" mode, Google expires its permission every 7 days; reconnecting is one command.
 - Ollama cannot see: without Gemini, vision answers honestly that it isn't available.
 - No WhatsApp: there is no official API for personal accounts.
+- The sandbox is two layers (static analysis plus a Python audit hook), not an OS-level jail: it stops accidents and prompt-injected scripts, not a determined attacker using `ctypes`. Real isolation would need Windows Sandbox or a container.
 
 ## License
 

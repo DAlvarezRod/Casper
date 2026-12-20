@@ -22,3 +22,7 @@ numpy
 pycaw; sys_platform == "win32"
 # OBSIDIAN: voz neuronal gratis (Edge); sin red, Casper usa la voz de Windows.
 edge-tts
+# Fase 26: documentos (PDF, Excel, Word).
+fpdf2
+openpyxl
+python-docx

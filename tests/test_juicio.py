@@ -51,7 +51,9 @@ def test_toda_herramienta_del_registro_tiene_clase_explicita():
     for nombre in ("correo_leer", "investigar", "wikipedia", "calcular", "clima", "nota",
                    "ver_camara", "ver_pantalla", "musica_reproducir"):
         assert juicio.clase(nombre) == juicio.AUTOMATICA
-    assert juicio.POLITICA not in juicio.CLASES.values()  # llega con las Fases 24/26
+    # Fase 26: POLITICA solo para el trabajo en carpetas de proyecto.
+    assert {n for n, c in juicio.CLASES.items() if c == juicio.POLITICA} == set(
+        juicio.AUTOMATICAS_PROYECTO)
 
 
 def test_sin_clase_es_confirmar_nunca_automatica():
