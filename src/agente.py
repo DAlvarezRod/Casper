@@ -374,10 +374,17 @@ def _lo_que_hice(hecho):
 # turno no va a Nemotron (NVIDIA registra lo que recibe).
 PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "correo_redactar",
                         "calendario_eventos", "calendario_buscar", "calendario_crear",
-                        "drive_buscar", "drive_leer", "ver_camara", "ver_pantalla"})
+                        "drive_buscar", "drive_leer", "ver_camara", "ver_pantalla",
+                        "boveda_buscar", "boveda_leer", "boveda_editar_nota", "boveda_borrar_nota"})
 _PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
                        r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"
-                       r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto")
+                       r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto|"
+                       r"perfil|boveda|obsidian|\bskill\b|mis notas")
+
+
+def usa_memoria(contexto):
+    # El turno trae memoria elegida para él (no solo la de siempre).
+    return any((contexto or {}).get(k) for k in ("recuerdos", "skill", "boveda"))
 _PROFUNDO = re.compile(r"explica(?:me)? (?:por que|como funciona|en detalle|a fondo)|"
                        r"analiza|analisis|compara|razona|demuestra|resuelve|deriva|"
                        r"paso a paso|codigo|programacion|script|funcion|\bclase\b|\bbug\b|"
@@ -455,9 +462,8 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     # El prompt del sistema se arma una sola vez por turno. El público (sin
     # hechos de la memoria) es el único que puede ver Nemotron.
     # Fase 16: preferencias y episodios también son memoria: solo en el privado.
-    sistema = cerebro._prompt_sistema(usuario, contexto.get("hechos") or [],
-                                      contexto.get("preferencias"), contexto.get("episodios")
-                                      ) + REGLAS_AGENTE + nota + vivo.nota_prompt()
+    # Fase 25: perfil, recuerdos, skill y bóveda, igual: solo en el privado.
+    sistema = cerebro.prompt_privado(usuario, contexto) + REGLAS_AGENTE + nota + vivo.nota_prompt()
     publico = cerebro._prompt_sistema(usuario, []) + REGLAS_AGENTE + nota
     mensajes = cerebro._mensajes(mensaje, usuario, contexto)
     if proveedor == "ollama":
@@ -467,7 +473,9 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
         conv = _Gemini(sistema, mensajes, preferido, publico)
         # Fase 23: con una sesión en vivo abierta, el turno es personal desde
         # el principio: ni un paso va a Nemotron (como tras ver_camara).
-        conv.personal = bool(vivo.activas())
+        # Fase 25: igual si el turno trae recuerdos, skill o bóveda: lo usa,
+        # así que va solo a Gemini (Nemotron nunca ve ese contenido).
+        conv.personal = bool(vivo.activas()) or usa_memoria(contexto)
         try:
             texto = _turno(conv, ejecutores, max_pasos)
         except Exception as e:

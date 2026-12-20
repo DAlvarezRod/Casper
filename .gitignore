@@ -25,3 +25,7 @@ credenciales/
 
 # Preferencias de la cara (voz, interfaz, vista en vivo; nunca claves).
 preferencias.json
+# Fase 25: el perfil de David (datos personales) y las copias de notas de su
+# bóveda de Obsidian antes de editarlas. NUNCA en git.
+PERFIL.md
+respaldos_boveda/
