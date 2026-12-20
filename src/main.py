@@ -33,6 +33,7 @@ from web import WebError, get_json
 from cerebro import responder as responder_llm
 import agente
 import cerebro
+import cognitivo
 import avatar
 import ojos
 import vivo
@@ -1383,7 +1384,11 @@ def _responder(message):
     # timeout, lo que sea), responde el despachador de siempre, en silencio.
     if not _es_solo_despachador(message) and not _agente_en_pausa():
         try:
-            respuesta = agente.pensar(message, EJECUTORES_LLM, USUARIO, _contexto(message))
+            # Fase 27: un encargo complejo (o «continúa») va al planificador;
+            # lo demás, al bucle de siempre, sin una llamada de más.
+            contexto = _contexto(message)
+            respuesta = (cognitivo.atender(message, EJECUTORES_LLM, USUARIO, contexto)
+                         or agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto))
             _cortocircuito["desde"] = None  # el modelo respondió: cerrado de nuevo
         except Exception as e:
             respuesta = None
@@ -1544,6 +1549,12 @@ EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
     "cancelar_recordatorio": _propuesta_borrar(RECORDATORIOS_PATH, "cancelar el recordatorio"),
 })
 
+# Fase 27: el verificador del plan relee el archivo antes de dar una tarea por hecha.
+cognitivo.verificadores.update({
+    "nota": lambda texto: any(n.get("texto") == texto for n in _cargar_json(NOTAS_PATH, [])),
+    "tarea": lambda texto: any(t.get("texto") == texto for t in _cargar_json(TAREAS_PATH, [])),
+})
+
 
 def main():
     if "--conectar" in sys.argv:
@@ -1585,6 +1596,8 @@ def main():
     except Exception as e:
         print(f"(No pude resumir los días anteriores: {e}. Lo intento en el próximo arranque.)")
     print("Escribe 'salir' para terminar.")
+    # Fase 27: el plan se muestra en cuanto arranca, no al terminar.
+    cognitivo.al_mostrar = lambda texto: print("Casper:", texto)
 
     while True:
         user_input = input("Tu: ")
