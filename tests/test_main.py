@@ -414,7 +414,8 @@ def test_prefijo_respeta_limite_de_palabra():
     assert main.process_message("sistema") == main.RESPUESTA_DESCONOCIDA
 
 
-def test_tokens_ignoran_orden_y_muletillas():
+def test_tokens_ignoran_orden_y_muletillas(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)  # sin el notas.json real del repo
     assert main.process_message("por favor dime qué hora es").startswith("Son las")
     assert "notas" in main.process_message("quiero ver mis notas").lower()
     # "holaaaa" se normaliza a "hola" antes de buscar (flujo real de main()).

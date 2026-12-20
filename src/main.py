@@ -1378,7 +1378,18 @@ def _procesar(message):
     return respuesta + aviso if aviso and isinstance(respuesta, str) else respuesta
 
 
+# «¿Qué has hecho hoy?» dentro de otra petición: la auditoría sale del
+# registro real (juicio), nunca narrada por el modelo; el resto se atiende igual.
+_HOY = re.compile(r"[\s,;¿?¡!.]*\bque (?:has hecho|hiciste) hoy\b[\s¿?¡!.]*")
+_CONECTOR = re.compile(r"^(?:casper|y|e)\b[\s,]*|[\s,]*\b(?:y|e)$")
+
+
 def _responder(message):
+    plano = strip_accents((message or "").lower())
+    if _HOY.search(plano) and COMMANDS.get(message) is not cmd_que_has_hecho:
+        resto = _CONECTOR.sub("", _HOY.sub(" ", plano).strip(" ,;")).strip()
+        otra = _responder(resto) if resto else None
+        return f"{otra}\n\n{juicio.resumen_hoy()}" if otra else juicio.resumen_hoy()
     # Fase 12: Casper razona primero. El bucle agente (agente.py) recibe el
     # mensaje; si no puede correr o falla (sin clave, sin internet, 429,
     # timeout, lo que sea), responde el despachador de siempre, en silencio.
