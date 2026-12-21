@@ -23,7 +23,10 @@ CARPETA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "assets
 # Herramientas que son "leer o investigar información".
 INVESTIGA = frozenset({"investigar", "wikipedia", "correo_bandeja", "correo_buscar",
                        "correo_leer", "drive_buscar", "drive_leer", "github_archivo",
-                       "ver_pantalla"})
+                       "ver_pantalla", "boveda_buscar"})
+# Herramientas que son "programar o ejecutar": con una basta.
+PROGRAMA = frozenset({"ejecutar_python", "repo_rama", "repo_revisar", "documento_crear",
+                      "documento_sobrescribir"})
 MUCHAS_HERRAMIENTAS = 3  # desde aquí el turno es un proceso, no una consulta
 TURNO_LARGO = 15.0       # s pensando con pocas herramientas: razonamiento profundo
 
@@ -36,7 +39,7 @@ def forma_para(herramientas, modelos, segundos):
         return "sintetico"
     if any(h in INVESTIGA for h in herramientas):
         return "encubierto"
-    if len(herramientas) >= MUCHAS_HERRAMIENTAS:
+    if len(herramientas) >= MUCHAS_HERRAMIENTAS or any(h in PROGRAMA for h in herramientas):
         return "industrial"
     return "core"
 

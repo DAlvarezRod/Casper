@@ -1656,6 +1656,7 @@ EJECUTORES_LLM = {
     "boveda_borrar_nota": lambda nota: boveda.borrar_nota(nota),
     # Fase 26: motor de ejecución (ejecucion.py).
     "ejecutar_python": ejecucion.ejecutar_python,
+    "archivo_buscar": ejecucion.archivo_buscar,
     "archivo_leer": ejecucion.leer_archivo,
     "archivo_escribir": ejecucion.escribir_archivo,
     "archivo_borrar": ejecucion.borrar,
@@ -1699,6 +1700,9 @@ EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
     "archivo_borrar": ejecucion.reforzada_borrar,
     "documento_sobrescribir": ejecucion.reforzada_escribir,
 })
+# Un nombre suelto («borrame.txt») se busca ANTES del juicio: este ve la ruta real.
+for _n in ("archivo_leer", "archivo_escribir", "archivo_borrar"):
+    EJECUTORES_LLM[_n] = ejecucion.con_busqueda(EJECUTORES_LLM[_n])
 # El código de aprobación se compara normalizado igual que llegan los mensajes.
 juicio.normalizar_codigo = normalize_text
 

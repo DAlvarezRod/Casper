@@ -371,3 +371,85 @@ def test_archivos_y_rutas_nunca_van_a_nemotron():
     assert agente.elegir_cerebro(r"analiza c:\proyectos\demo\app.py", env) == ("gemini", None)
     assert agente.elegir_cerebro("analiza el archivo de mi tesis", env) == ("gemini", None)
     assert {"archivo_leer", "repo_revisar", "ejecutar_python"} <= agente.PERSONALES
+
+
+# --- Buscar archivos por nombre (fix: «borra borrame.txt de mi escritorio») ---
+
+@pytest.fixture
+def casa(tmp_path, monkeypatch):
+    # Perfil simulado con el escritorio redirigido a OneDrive (como el de David).
+    perfil = tmp_path / "perfil"
+    for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        monkeypatch.delenv(v, raising=False)
+    monkeypatch.setenv("USERPROFILE", str(perfil))
+    monkeypatch.setenv("HOME", str(perfil))
+    monkeypatch.setenv("OneDrive", str(perfil / "OneDrive"))
+    (perfil / "OneDrive" / "Desktop").mkdir(parents=True)
+    (perfil / "Documents").mkdir()
+    (perfil / "Downloads").mkdir()
+    return perfil
+
+
+def test_carpetas_de_busqueda_incluyen_onedrive_y_proyectos(casa, proyecto):
+    carpetas = ejecucion.carpetas_de_busqueda()
+    assert str(casa / "OneDrive" / "Desktop") in carpetas
+    assert str(casa / "Documents") in carpetas and str(casa / "Downloads") in carpetas
+    assert ejecucion.PROYECTOS_BASE in carpetas
+    assert str(proyecto) not in carpetas  # ya cubierto por PROYECTOS_BASE: no se recorre dos veces
+
+
+def test_archivo_buscar_exacto_y_parcial(casa, proyecto):
+    _escribir(casa / "OneDrive" / "Desktop" / "borrame.txt", "x")
+    _escribir(proyecto / "notas" / "informe_final.md", "x")
+    r = EJ["archivo_buscar"](nombre="borrame.txt")
+    assert str(casa / "OneDrive" / "Desktop" / "borrame.txt") in r
+    assert str(proyecto / "notas" / "informe_final.md") in EJ["archivo_buscar"](nombre="informe")
+    assert "No encontré" in EJ["archivo_buscar"](nombre="no_existe.txt")
+    assert len(_decisiones("archivo_buscar")) == 3  # automática y auditada
+
+
+def test_exacto_gana_a_parcial(casa):
+    _escribir(casa / "Documents" / "plan.txt", "x")
+    _escribir(casa / "Documents" / "plan.txt.bak", "x")
+    assert ejecucion.buscar_por_nombre("plan.txt") == [str(casa / "Documents" / "plan.txt")]
+
+
+def test_borrar_por_nombre_en_escritorio_onedrive(casa, con_codigo):
+    archivo = casa / "OneDrive" / "Desktop" / "borrame.txt"
+    _escribir(archivo, "adiós")
+    r = EJ["archivo_borrar"](ruta="borrame.txt")
+    # Una coincidencia: la confirmación muestra la ruta completa; fuera de proyectos, + código.
+    assert str(archivo) in r and "código de aprobación" in r
+    assert archivo.exists()
+    _mensaje(f"si {CODIGO}")
+    assert not archivo.exists()
+
+
+def test_leer_por_nombre_unico(casa):
+    _escribir(casa / "Downloads" / "receta.txt", "arroz")
+    r = EJ["archivo_leer"](ruta="receta.txt")
+    assert str(casa / "Downloads" / "receta.txt") in r and "arroz" in r
+
+
+def test_varias_coincidencias_pregunta_cual(casa, proyecto):
+    _escribir(casa / "OneDrive" / "Desktop" / "lista.txt", "a")
+    _escribir(proyecto / "lista.txt", "b")
+    r = EJ["archivo_borrar"](ruta="lista.txt")
+    assert "Pregúntale a David cuál" in r and "¿Seguro" not in r
+    assert str(proyecto / "lista.txt") in r and str(casa / "OneDrive" / "Desktop" / "lista.txt") in r
+    assert (proyecto / "lista.txt").exists() and _decisiones("archivo_borrar") == []
+
+
+def test_ninguna_coincidencia_no_inventa(casa, proyecto):
+    r = EJ["archivo_escribir"](ruta="fantasma.txt", contenido="x")
+    assert r.startswith("ERROR: no encontré «fantasma.txt»")
+    assert not any(f.endswith("fantasma.txt") for _, _, fs in os.walk(casa.parent) for f in fs)
+
+
+def test_el_nombre_resuelto_pasa_por_el_juicio(casa, monkeypatch, tmp_path):
+    # El código de Casper bajo PROYECTOS_BASE: resuelto por nombre sigue BLOQUEADO.
+    propio = tmp_path / "Proyectos" / "casper_src"
+    _escribir(propio / "freno_unico.py", "x")
+    monkeypatch.setattr(juicio, "rutas_propias", lambda: [str(propio)])
+    r = EJ["archivo_borrar"](ruta="freno_unico.py")
+    assert "bloqueada" in r and (propio / "freno_unico.py").exists()
