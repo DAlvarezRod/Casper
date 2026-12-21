@@ -4,6 +4,7 @@
 # juicio.proteger, así que cada llamada pasa por juicio.decidir y queda en la
 # auditoría. Aquí solo vive el «cómo»; el «si se puede» es de juicio.py:
 #   ejecutar_python        AUTOMATICA en sandbox/; si sale de él, sí + código
+#   archivo_buscar         AUTOMATICA: nombre suelto -> rutas en carpetas de David
 #   archivo_leer           AUTOMATICA (salvo vitales y secretos: BLOQUEADA)
 #   archivo_escribir       POLITICA (automática en proyectos registrados);
 #                          editar fuera de C:\Proyectos, sí + código
@@ -328,6 +329,77 @@ def _respaldar(ruta):
     else:
         shutil.copy2(ruta, destino)
     return destino
+
+
+# --- Buscar por nombre: «borra borrame.txt de mi escritorio» ---
+
+_CARPETAS_USUARIO = ("Desktop", "Escritorio", "Documents", "Documentos", "Downloads", "Descargas")
+_SALTAR = {"node_modules", "__pycache__", "venv", "site-packages"}
+MAX_PROFUNDIDAD = 6
+MAX_ENCONTRADOS = 20
+
+
+def carpetas_de_busqueda():
+    # El escritorio real puede estar redirigido a OneDrive (OneDrive\Desktop).
+    casa = os.path.expanduser("~")
+    bases = [casa, os.path.join(casa, "OneDrive")] + [
+        os.environ[v] for v in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial") if os.environ.get(v)]
+    carpetas = [os.path.join(b, n) for b in bases for n in _CARPETAS_USUARIO]
+    carpetas += [PROYECTOS_BASE] + juicio.proyectos()
+    unicas = []
+    for c in carpetas:
+        if os.path.isdir(c) and not any(juicio.dentro(c, u) for u in unicas):
+            unicas = [u for u in unicas if not juicio.dentro(u, c)] + [c]
+    return unicas
+
+
+def buscar_por_nombre(nombre):
+    # Rutas completas: las de nombre exacto si hay; si no, las que lo contienen.
+    buscado = os.path.basename(str(nombre or "").strip().strip('"')).lower()
+    if not buscado:
+        return []
+    exactas, parciales = [], []
+    for base in carpetas_de_busqueda():
+        hondo = base.rstrip("\\/").count(os.sep)
+        for carpeta, dirs, archivos in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in _SALTAR and not d.startswith(".")
+                       and carpeta.count(os.sep) - hondo < MAX_PROFUNDIDAD]
+            for n in archivos + dirs:
+                if n.lower() == buscado:
+                    exactas.append(os.path.join(carpeta, n))
+                elif buscado in n.lower():
+                    parciales.append(os.path.join(carpeta, n))
+            if len(exactas) >= MAX_ENCONTRADOS:
+                break
+    return (exactas or parciales)[:MAX_ENCONTRADOS]
+
+
+@_seguro
+def archivo_buscar(nombre):
+    encontradas = buscar_por_nombre(nombre)
+    if not encontradas:
+        return (f"No encontré «{nombre}» en Escritorio, Documentos, Descargas, {PROYECTOS_BASE} "
+                "ni en los proyectos registrados.")
+    return f"Encontré {len(encontradas)} para «{nombre}»:\n" + "\n".join(encontradas)
+
+
+def con_busqueda(funcion):
+    # Va POR FUERA de juicio.proteger: el juicio (vitales, código de Casper,
+    # proyectos) ve siempre la ruta ya resuelta, nunca el nombre suelto.
+    @functools.wraps(funcion)
+    def envuelta(ruta=None, **resto):
+        nombre = str(ruta or "").strip().strip('"')
+        if not nombre or os.path.isabs(nombre) or re.search(r"[\\/~:]", nombre):
+            return funcion(ruta=ruta, **resto)
+        encontradas = buscar_por_nombre(nombre)
+        if not encontradas:
+            return (f"ERROR: no encontré «{nombre}» en las carpetas de David (Escritorio, Documentos, "
+                    f"Descargas, {PROYECTOS_BASE}). Pídele la ruta completa; no la inventes.")
+        if len(encontradas) > 1:
+            return (f"ERROR: hay {len(encontradas)} coincidencias para «{nombre}». Pregúntale a "
+                    "David cuál es:\n" + "\n".join(encontradas))
+        return funcion(ruta=encontradas[0], **resto)
+    return envuelta
 
 
 @_seguro

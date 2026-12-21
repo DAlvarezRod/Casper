@@ -379,7 +379,7 @@ PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "corre
                         "drive_buscar", "drive_leer", "ver_camara", "ver_pantalla",
                         "boveda_buscar", "boveda_leer", "boveda_editar_nota", "boveda_borrar_nota",
                         # Fase 26: archivos, repos, documentos y salidas de scripts.
-                        "ejecutar_python", "archivo_leer", "archivo_escribir", "archivo_borrar",
+                        "ejecutar_python", "archivo_buscar", "archivo_leer", "archivo_escribir", "archivo_borrar",
                         "repo_rama", "repo_revisar", "documento_crear", "documento_sobrescribir"})
 _PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
                        r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"

@@ -18,6 +18,15 @@ FLASH, NEMO = "gemini-3.5-flash-lite", "nvidia/nemotron-3-ultra-550b-a55b"
     (["hora", "fecha"], [FLASH, FLASH, NEMO], 6.0, "sintetico"),   # escaló a Nemotron
     ([], [FLASH], 20.0, "sintetico"),                              # largo y profundo
     (["nota", "tarea", "hora"], [FLASH] * 3, 20.0, "industrial"),  # largo pero con manos
+    # Fix formas: una sola herramienta de código o de búsqueda ya cambia la forma.
+    (["ejecutar_python"], [FLASH], 2.0, "industrial"),
+    (["repo_rama"], [FLASH], 2.0, "industrial"),
+    (["repo_revisar"], [FLASH], 2.0, "industrial"),
+    (["documento_crear"], [FLASH], 2.0, "industrial"),
+    (["documento_sobrescribir"], [FLASH], 2.0, "industrial"),
+    (["boveda_buscar"], [FLASH], 2.0, "encubierto"),
+    (["ejecutar_python"], [FLASH, NEMO], 3.0, "sintetico"),        # escalar sigue mandando
+    (["ejecutar_python"], [FLASH], 20.0, "sintetico"),             # largo y profundo, igual
 ])
 def test_forma_segun_el_turno(herramientas, modelos, segundos, forma):
     assert avatar.forma_para(herramientas, modelos, segundos) == forma
@@ -198,3 +207,9 @@ def test_render_de_todos_los_estados_y_del_arranque():
         assert a.ensamblar("industrial", p).size == a.tam
     # Al empezar el arranque no hay ojos encendidos: los ojos llegan al final.
     assert a.ensamblar("core", 0.2).convert("L").getextrema()[1] < 200
+
+
+def test_forma_manual_manda_sobre_el_codigo(monkeypatch):
+    monkeypatch.setitem(avatar.forma_manual, "forma", "core")
+    automatica = avatar.forma_para(["ejecutar_python"], [FLASH], 2.0)
+    assert automatica == "industrial" and avatar.forma_visible(automatica) == "core"

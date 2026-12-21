@@ -154,6 +154,8 @@ DEFINICIONES_HERRAMIENTAS += [
 # Fase 26: motor de ejecución (ejecucion.py). Rutas siempre completas (C:\...).
 # Lo que pide sí/no o sí + código lo decide juicio.py, no estas descripciones.
 _RUTA = _texto("Ruta completa, p. ej. C:\\Proyectos\\demo\\app.py.")
+_RUTA_O_NOMBRE = _texto("Ruta completa, o solo el nombre del archivo si David no dio la ruta: lo "
+                        "busco yo; si hay varios o ninguno, lo digo.")
 DEFINICIONES_HERRAMIENTAS += [
     _herramienta("ejecutar_python", "Corre un script de Python en el sandbox de Casper (carpeta "
                  "aislada, con red) y devuelve su salida. Límite de 30 s por defecto. Si el script "
@@ -163,14 +165,18 @@ DEFINICIONES_HERRAMIENTAS += [
                   "fuera_del_sandbox": {"type": "boolean", "description": "true SOLO si el script "
                                         "debe tocar archivos fuera del sandbox (pide código)."}},
                  ["codigo"]),
+    _herramienta("archivo_buscar", "Busca un archivo o carpeta por nombre (exacto o parcial) en el "
+                 "Escritorio (también el de OneDrive), Documentos, Descargas, C:\\Proyectos y los "
+                 "proyectos registrados. Devuelve las rutas completas encontradas.",
+                 {"nombre": _texto("Nombre o parte del nombre, p. ej. 'borrame.txt'.")}, ["nombre"]),
     _herramienta("archivo_leer", "Lee un archivo de texto o lista una carpeta del computador.",
-                 {"ruta": _RUTA}, ["ruta"]),
+                 {"ruta": _RUTA_O_NOMBRE}, ["ruta"]),
     _herramienta("archivo_escribir", "Crea o reemplaza un archivo de texto (código, config...). En "
                  "un repo git, primero crea una rama con repo_rama: nunca en main/master.",
-                 {"ruta": _RUTA, "contenido": _texto("El contenido completo del archivo.")},
+                 {"ruta": _RUTA_O_NOMBRE, "contenido": _texto("El contenido completo del archivo.")},
                  ["ruta", "contenido"]),
     _herramienta("archivo_borrar", "Borra un archivo o carpeta (siempre pide sí/no con la ruta "
-                 "exacta y guarda copia antes).", {"ruta": _RUTA}, ["ruta"]),
+                 "exacta y guarda copia antes).", {"ruta": _RUTA_O_NOMBRE}, ["ruta"]),
     _herramienta("repo_rama", "Crea y activa una rama nueva casper/<nombre> en un repo git para "
                  "trabajar sin tocar main/master.",
                  {"carpeta": _texto("Carpeta del repo, ruta completa."),

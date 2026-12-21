@@ -59,7 +59,7 @@ CLASES = MappingProxyType({
         "memoria_actualizar",
         # Fase 26: leer cualquier archivo (salvo vitales y secretos) y correr
         # Python en el sandbox (si sale de él, pasa a aprobación reforzada).
-        "archivo_leer", "ejecutar_python"), AUTOMATICA),
+        "archivo_leer", "archivo_buscar", "ejecutar_python"), AUTOMATICA),
     **dict.fromkeys((
         "correo_redactar", "calendario_crear", "musica_crear_lista", "musica_agregar",
         "borrar_nota", "cancelar_recordatorio", "boveda_editar_nota", "boveda_borrar_nota",
