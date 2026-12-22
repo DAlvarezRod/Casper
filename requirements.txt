@@ -20,6 +20,10 @@ mediapipe
 numpy
 # Volumen del sistema exacto y verificado (Core Audio de Windows).
 pycaw; sys_platform == "win32"
+# Fase 24: control de la computadora. comtypes (ya llega con pycaw) da UI Automation;
+# pyperclip (ya llega con pyautogui) da el portapapeles. Se nombran porque se importan directo.
+comtypes; sys_platform == "win32"
+pyperclip
 # OBSIDIAN: voz neuronal gratis (Edge); sin red, Casper usa la voz de Windows.
 edge-tts
 # Fase 26: documentos (PDF, Excel, Word).

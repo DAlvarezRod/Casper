@@ -22,6 +22,7 @@ import agente
 import avatar
 import boveda
 import cerebro
+import control
 import ejecucion
 import investigacion
 import juicio
@@ -45,7 +46,7 @@ _VARS_CEREBRO = ("CASPER_LLM", "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_MODEL_P
                  "OLLAMA_URL", "OLLAMA_MODEL", "CASPER_DEBUG",
                  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "SPOTIFY_CLIENT_ID",
                  "TAVILY_API_KEY", "NVIDIA_API_KEY", "NEMOTRON_MODEL", "NEMOTRON_THINKING",
-                 "CASPER_LIMITE_GASTO_DIA", "CASPER_BOVEDA", "CASPER_CODIGO")
+                 "CASPER_LIMITE_GASTO_DIA", "CASPER_BOVEDA", "CASPER_CODIGO", "OPENAI_API_KEY")
 
 
 def _sin_red(*args, **kwargs):
@@ -113,3 +114,10 @@ def _entorno_limpio(monkeypatch, tmp_path):
     def _sin_altavoces():
         raise OSError("volumen real bloqueado en las pruebas")
     monkeypatch.setattr(main, "_altavoces", _sin_altavoces)
+    # Fase 24: nada toca el sistema real (brillo, ventanas, procesos, ratón,
+    # teclado, UI Automation) ni la API de Terra; cada prueba pone sus falsos.
+    def _sin_sistema(*args, **kwargs):
+        raise OSError("sistema real bloqueado en las pruebas")
+    for nombre in control.PRIMITIVAS:
+        monkeypatch.setattr(control, nombre, _sin_sistema)
+    monkeypatch.setattr(ojos, "en_uso", {"camara": False, "pantalla": False})

@@ -195,6 +195,54 @@ DEFINICIONES_HERRAMIENTAS += [
                  ["ruta", "contenido"]),
 ]
 
+# Fase 24: control de la computadora (control.py), de la capa más barata a la más capaz.
+# Qué corre solo y qué pide sí/no lo decide juicio.py, no estas descripciones.
+_SI_NO = {"type": "boolean", "description": "true = encender/activar, false = apagar. Sin él, solo lee."}
+DEFINICIONES_HERRAMIENTAS += [
+    _herramienta("brillo", "Lee o cambia el brillo de la pantalla (comprueba el resultado).",
+                 {"nivel": _texto("0-100, 'subir' o 'bajar'. Vacío = solo leer.")}),
+    _herramienta("luz_nocturna", "Lee, enciende o apaga la luz nocturna de Windows.", {"activar": _SI_NO}),
+    _herramienta("no_molestar", "Lee, activa o desactiva No molestar (notificaciones de Windows).",
+                 {"activar": _SI_NO}),
+    _herramienta("red_estado", "Dice si el Wi-Fi y el Bluetooth están encendidos y a qué red está conectado."),
+    _herramienta("red_cambiar", "Enciende o apaga el Wi-Fi o el Bluetooth (pide sí/no).",
+                 {"radio": _texto("'wifi' o 'bluetooth'."),
+                  "activar": {"type": "boolean", "description": "true = encender, false = apagar."}},
+                 ["radio", "activar"]),
+    _herramienta("ventana", "Trae al frente, minimiza, maximiza, restaura o acopla a la izquierda/"
+                 "derecha una ventana abierta, buscándola por parte de su título.",
+                 {"titulo": _texto("Parte del título de la ventana, p. ej. 'Bloc de notas'."),
+                  "accion": _texto("frente | minimizar | maximizar | restaurar | izquierda | derecha.")},
+                 ["titulo", "accion"]),
+    _herramienta("ventana_cerrar", "Cierra una ventana (pide sí/no: puede tener trabajo sin guardar).",
+                 {"titulo": _texto("Parte del título de la ventana.")}, ["titulo"]),
+    _herramienta("portapapeles", "Lee el portapapeles o copia un texto en él.",
+                 {"texto": _texto("Texto a copiar. Vacío = solo leer.")}),
+    _herramienta("procesos", "Lista los procesos que más RAM o CPU usan, con su PID.",
+                 {"orden": _texto("'ram' (por defecto) o 'cpu'."), "cuantos": _entero("Cuántos (máx. 30).")}),
+    _herramienta("proceso_matar", "Cierra a la fuerza un proceso por su PID (pide sí/no mostrando "
+                 "nombre y PID). Usa antes procesos para saber el PID.",
+                 {"pid": _entero("El PID del proceso.")}, ["pid"]),
+    _herramienta("ui_leer", "Lee los controles con nombre de la ventana activa (botones, campos, "
+                 "menús) sin capturar la pantalla. Úsalo antes de hacer clic o escribir por nombre."),
+    _herramienta("raton_clic", "Hace clic en un control de la ventana activa por su nombre (de "
+                 "ui_leer) o en unas coordenadas de pantalla.",
+                 {"control": _texto("Nombre del control, p. ej. 'Guardar'."),
+                  "x": _entero("Coordenada x (si no hay nombre)."), "y": _entero("Coordenada y."),
+                  "boton": _texto("'izquierdo' (por defecto) o 'derecho'."),
+                  "doble": {"type": "boolean", "description": "true = doble clic."}}),
+    _herramienta("teclado_escribir", "Escribe un texto en la app enfocada, o en un campo por su nombre.",
+                 {"texto": _texto("El texto exacto a escribir."),
+                  "control": _texto("Nombre del campo (opcional; sin él, la app enfocada).")}, ["texto"]),
+    _herramienta("tecla_combo", "Pulsa una tecla o combinación en la app enfocada, p. ej. 'ctrl+shift+t'.",
+                 {"teclas": _texto("Teclas unidas con +, p. ej. 'ctrl+s', 'alt+f4', 'enter'.")}, ["teclas"]),
+    _herramienta("control_pantalla", "Sesión de control visual con Terra (de pago, mira capturas de la "
+                 "pantalla): SOLO si David lo pide («usa Terra», «controla la pantalla») o si las "
+                 "demás herramientas de control no pueden; en ese caso David confirma el gasto. "
+                 "Nunca para conversar.",
+                 {"objetivo": _texto("Qué debe lograr Terra, en una frase concreta.")}, ["objetivo"]),
+]
+
 # Claves del contexto que son memoria privada de David: solo el prompt privado.
 PRIVADAS = ("hechos", "preferencias", "episodios", "perfil", "recuerdos", "skill", "boveda")
 

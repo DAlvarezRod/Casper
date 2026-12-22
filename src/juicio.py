@@ -59,11 +59,19 @@ CLASES = MappingProxyType({
         "memoria_actualizar",
         # Fase 26: leer cualquier archivo (salvo vitales y secretos) y correr
         # Python en el sandbox (si sale de él, pasa a aprobación reforzada).
-        "archivo_leer", "archivo_buscar", "ejecutar_python"), AUTOMATICA),
+        "archivo_leer", "archivo_buscar", "ejecutar_python",
+        # Fase 24: leer el sistema y cambios reversibles (se relee el estado después).
+        # terra_accion: cada acción de una sesión de Terra; si compromete, sí + código.
+        "brillo", "luz_nocturna", "no_molestar", "red_estado", "ventana", "portapapeles",
+        "procesos", "ui_leer", "terra_accion"), AUTOMATICA),
     **dict.fromkeys((
         "correo_redactar", "calendario_crear", "musica_crear_lista", "musica_agregar",
         "borrar_nota", "cancelar_recordatorio", "boveda_editar_nota", "boveda_borrar_nota",
-        "archivo_borrar", "documento_sobrescribir"),
+        "archivo_borrar", "documento_sobrescribir",
+        # Fase 24: cortar la red, cerrar ventanas (trabajo sin guardar), matar procesos.
+        # Ratón, teclado y Terra: automáticos solo si David lo pidió en este turno (pedidas).
+        "red_cambiar", "ventana_cerrar", "proceso_matar", "raton_clic", "teclado_escribir",
+        "tecla_combo", "control_pantalla"),
         CONFIRMAR),
     # Fase 26: automáticas solo en los proyectos que David registró.
     **dict.fromkeys(("archivo_escribir", "documento_crear", "repo_rama", "repo_revisar"), POLITICA),
@@ -377,22 +385,33 @@ def no():
 
 # --- La puerta ---
 
-def proteger(ejecutores, propuestas=None, reforzadas=None):
+def proteger(ejecutores, propuestas=None, reforzadas=None, pedidas=None):
     # propuestas: nombre -> f(**argumentos) -> texto que completa
     # «¿Seguro que quieres ...?» (o "ERROR: ..." si no se puede proponer).
     # reforzadas: nombre -> f(**argumentos) -> motivo (texto) si la acción
     # exige sí + código, o None.
-    propuestas, reforzadas = propuestas or {}, reforzadas or {}
-    return {n: _puerta(n, f, propuestas.get(n), reforzadas.get(n)) for n, f in ejecutores.items()}
+    # pedidas (Fase 24): nombre -> f(**argumentos) -> True si David pidió
+    # ESTO en su mensaje de este turno (no el modelo, ni una página): entonces
+    # una CONFIRMAR corre sin preguntar. Nunca salta una reforzada.
+    propuestas, reforzadas, pedidas = propuestas or {}, reforzadas or {}, pedidas or {}
+    return {n: _puerta(n, f, propuestas.get(n), reforzadas.get(n), pedidas.get(n))
+            for n, f in ejecutores.items()}
 
 
-def _puerta(nombre, funcion, propuesta, reforzada=None):
+def _puerta(nombre, funcion, propuesta, reforzada=None, pedida=None):
     def ejecutar(**argumentos):
-        return decidir(nombre, argumentos, funcion, propuesta, reforzada)
+        return decidir(nombre, argumentos, funcion, propuesta, reforzada, pedida)
     return ejecutar
 
 
-def decidir(nombre, argumentos, funcion, propuesta=None, reforzada=None):
+def _lo_pidio(pedida, argumentos):
+    try:
+        return bool(pedida and pedida(**argumentos))
+    except (TypeError, ValueError):
+        return False  # argumentos raros: se pregunta
+
+
+def decidir(nombre, argumentos, funcion, propuesta=None, reforzada=None, pedida=None):
     c = clase(nombre, argumentos)
     if parada.is_set():
         auditar(nombre, c, "detenida", "no se ejecutó: David pidió parar")
@@ -431,6 +450,8 @@ def decidir(nombre, argumentos, funcion, propuesta=None, reforzada=None):
         # Sin regla todavía: se pregunta, como CONFIRMAR.
     if c == AUTOMATICA:
         return _correr(nombre, c, "automática", funcion, argumentos)
+    if c == CONFIRMAR and not motivo and _lo_pidio(pedida, argumentos):
+        return _correr(nombre, c, "pedida", funcion, argumentos)
     huella = (nombre, json.dumps(argumentos, sort_keys=True, ensure_ascii=False))
     if huella in turno["huellas"] or (pendiente["funcion"] and pendiente["huella"] == huella):
         auditar(nombre, c, "duplicada", "repetida en el mismo turno: no se duplicó")
@@ -479,7 +500,7 @@ def parar():
 
 def informe_parada(cancelada=None):
     filas = [f for f in registros(turno["desde"]) if f[2] != "detente"]
-    hechas = [f"{h} ({r[:80]})" for _, _, h, _, d, r in filas if d in ("automática", "sí", "política")]
+    hechas = [f"{h} ({r[:80]})" for _, _, h, _, d, r in filas if d in ("automática", "sí", "política", "pedida")]
     lineas = ["Me detuve."]
     lineas.append("Alcancé a ejecutar: " + "; ".join(hechas) + "." if hechas
                   else "No alcancé a ejecutar nada.")
@@ -498,6 +519,8 @@ _FRASE = {
     "detenida": "{h}: paré porque me lo pediste",
     "duplicada": "{h}: me lo pidieron repetido y no lo dupliqué",
     "política": "{h}: lo hice por tu regla del proyecto → {r}",
+    "pedida": "{h}: me lo pediste en tu mensaje y lo hice → {r}",
+    "sesión": "{h}: {r}",
     "código incorrecto": "{h}: escribieron un código de aprobación equivocado y lo cancelé",
     "David": "{h}: tú lo ordenaste → {r}",
 }
