@@ -27,6 +27,9 @@ INVESTIGA = frozenset({"investigar", "wikipedia", "correo_bandeja", "correo_busc
 # Herramientas que son "programar o ejecutar": con una basta.
 PROGRAMA = frozenset({"ejecutar_python", "repo_rama", "repo_revisar", "documento_crear",
                       "documento_sobrescribir"})
+# Fase 24: controlar la computadora (ratón, teclado, controles, Terra) es INDUSTRIAL
+# desde el primer uso; una sesión de Terra larga escala a SINTÉTICO como cualquier turno.
+CONTROL = frozenset({"ui_leer", "raton_clic", "teclado_escribir", "tecla_combo", "control_pantalla"})
 MUCHAS_HERRAMIENTAS = 3  # desde aquí el turno es un proceso, no una consulta
 TURNO_LARGO = 15.0       # s pensando con pocas herramientas: razonamiento profundo
 
@@ -37,6 +40,8 @@ def forma_para(herramientas, modelos, segundos):
     escalo = len(set(modelos)) > 1  # Pro o Nemotron entraron a mitad del turno
     if escalo or (segundos >= TURNO_LARGO and len(herramientas) <= 1):
         return "sintetico"
+    if any(h in CONTROL for h in herramientas):
+        return "industrial"
     if any(h in INVESTIGA for h in herramientas):
         return "encubierto"
     if len(herramientas) >= MUCHAS_HERRAMIENTAS or any(h in PROGRAMA for h in herramientas):

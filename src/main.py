@@ -44,6 +44,7 @@ import memoria
 import boveda
 import perfil
 import skills
+import control
 import ejecucion
 
 try:
@@ -317,10 +318,15 @@ def cmd_abrir_app(nombre):
     if not nombre:
         return "¿Qué aplicación quieres abrir?"
     exe = APPS.get(nombre)
-    if exe is None:
-        return f"No conozco la aplicación '{nombre}'."
     if os.name != "nt":
         return "Abrir aplicaciones solo funciona en Windows por ahora."
+    if exe is None:
+        # Fase 24: las apps registradas en Windows («chrome», «spotify») por su nombre.
+        try:
+            control.abrir_por_nombre(nombre)
+        except OSError:
+            return f"No conozco la aplicación '{nombre}'."
+        return f"Abriendo {nombre}... (no puedo comprobar que arrancó; si no aparece, dime)"
     subprocess.Popen(exe)
     return f"Abriendo {nombre}..."
 
@@ -547,6 +553,8 @@ def cmd_ayuda():
         "CEREBRO: si no entiendo un comando, le pregunto al modelo (Ollama local o Gemini).\n"
         "MEMORIA: recuerda que <hecho>, que has aprendido de mi, olvida <n>, resume la memoria\n"
         "PERFIL Y SKILLS: agrega a mi perfil: <texto>, usa la skill <nombre>\n"
+        "CONTROL: brillo, ventanas, procesos... pídelo con tus palabras; «usa terra para <...>» "
+        "(de pago), configura terra [pasos <n> | presupuesto <dólares>]\n"
         "EN VIVO: mirame en vivo, mira mi pantalla en vivo, deja de mirar, avisame si <...>, "
         "guarda esto, sesiones en vivo\n"
         "SISTEMA: estado del sistema, bateria, captura de pantalla, "
@@ -1108,6 +1116,26 @@ def cmd_quitar_proyecto(ruta):
     return "Esa carpeta no estaba registrada como proyecto."
 
 
+# --- Fase 24: límites de Terra (casper.db). Solo David, por comando. ---
+
+def cmd_configurar_terra(resto):
+    partes = resto.split()
+    if not partes:
+        return control.describir_config()
+    try:
+        valor = float(partes[1].replace(",", ".")) if len(partes) == 2 else None
+    except ValueError:
+        valor = None
+    if partes[0] == "pasos" and valor is not None and 1 <= valor <= 200:
+        control.fijar_config("max_pasos", int(valor))
+    elif partes[0] == "presupuesto" and valor is not None and 0 <= valor <= 20:
+        control.fijar_config("presupuesto", valor)
+    else:
+        return ("Uso: configura terra | configura terra pasos <1-200> | "
+                "configura terra presupuesto <dólares por sesión, 0-20>")
+    return "Listo. " + control.describir_config()
+
+
 def cmd_proyectos():
     lista = juicio.proyectos()
     if not lista:
@@ -1320,6 +1348,8 @@ ARG_COMMANDS = {
     "registrar proyecto": cmd_registrar_proyecto,
     "quita proyecto": cmd_quitar_proyecto,
     "quitar proyecto": cmd_quitar_proyecto,
+    "configura terra": cmd_configurar_terra,
+    "configurar terra": cmd_configurar_terra,
     "agrega a mi perfil": cmd_agregar_perfil,
     "agregar a mi perfil": cmd_agregar_perfil,
     "anade a mi perfil": cmd_agregar_perfil,
@@ -1364,6 +1394,7 @@ SOLO_DESPACHADOR = {
     cmd_dado, cmd_moneda, cmd_limpiar, cmd_ayuda, cmd_que_has_hecho,
     cmd_agregar_perfil,  # Fase 25
     cmd_registrar_proyecto, cmd_quitar_proyecto, cmd_proyectos,  # Fase 26: permisos, solo David
+    cmd_configurar_terra,  # Fase 24: límites de gasto de Terra, solo David
 }
 
 
@@ -1510,8 +1541,10 @@ def _responder(message):
             # Fase 27: un encargo complejo (o «continúa») va al planificador;
             # lo demás, al bucle de siempre, sin una llamada de más.
             contexto = _contexto(message)
-            respuesta = (cognitivo.atender(message, EJECUTORES_LLM, USUARIO, contexto)
-                         or agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto))
+            # Fase 24: «usa Terra» es UNA sesión de control, no un plan de tareas.
+            plan = None if control.pide_terra(message) else cognitivo.atender(
+                message, EJECUTORES_LLM, USUARIO, contexto)
+            respuesta = plan or agente.pensar(message, EJECUTORES_LLM, USUARIO, contexto)
             _cortocircuito["desde"] = None  # el modelo respondió: cerrado de nuevo
         except Exception as e:
             respuesta = None
@@ -1664,6 +1697,22 @@ EJECUTORES_LLM = {
     "repo_revisar": ejecucion.repo_revisar,
     "documento_crear": ejecucion.documento_crear,
     "documento_sobrescribir": ejecucion.documento_sobrescribir,
+    # Fase 24: control de la computadora (control.py), capas 1, 2 y 3.
+    "brillo": control.brillo,
+    "luz_nocturna": control.luz_nocturna,
+    "no_molestar": control.no_molestar,
+    "red_estado": control.red_estado,
+    "red_cambiar": control.red_cambiar,
+    "ventana": control.ventana,
+    "ventana_cerrar": control.ventana_cerrar,
+    "portapapeles": control.portapapeles,
+    "procesos": control.procesos,
+    "proceso_matar": control.proceso_matar,
+    "ui_leer": control.ui_leer,
+    "raton_clic": control.raton_clic,
+    "teclado_escribir": control.teclado_escribir,
+    "tecla_combo": control.tecla_combo,
+    "control_pantalla": control.sesion_terra,
 }
 # Fase 13: Gmail, Calendar, Drive, Spotify y GitHub.
 EJECUTORES_LLM.update(conectores.ejecutores())
@@ -1693,12 +1742,25 @@ EJECUTORES_LLM = juicio.proteger(EJECUTORES_LLM, {
     "archivo_escribir": ejecucion.propuesta_escribir,
     "archivo_borrar": ejecucion.propuesta_borrar,
     "documento_sobrescribir": ejecucion.propuesta_sobrescribir,
+    "red_cambiar": control.propuesta_red,
+    "ventana_cerrar": control.propuesta_cerrar,
+    "proceso_matar": control.propuesta_matar,
+    "raton_clic": control.propuesta_clic,
+    "teclado_escribir": control.propuesta_escribir,
+    "tecla_combo": control.propuesta_combo,
+    "control_pantalla": control.propuesta_sesion,
 }, reforzadas={
     # Fase 26: sí + código de David (CASPER_CODIGO).
     "ejecutar_python": ejecucion.reforzada_python,
     "archivo_escribir": ejecucion.reforzada_escribir,
     "archivo_borrar": ejecucion.reforzada_borrar,
     "documento_sobrescribir": ejecucion.reforzada_escribir,
+}, pedidas={
+    # Fase 24: automáticas solo si el mensaje de David de ESTE turno lo pide.
+    "raton_clic": control.pedida_clic,
+    "teclado_escribir": control.pedida_escribir,
+    "tecla_combo": control.pedida_combo,
+    "control_pantalla": control.pedida_sesion,
 })
 # Un nombre suelto («borrame.txt») se busca ANTES del juicio: este ve la ruta real.
 for _n in ("archivo_leer", "archivo_escribir", "archivo_borrar"):

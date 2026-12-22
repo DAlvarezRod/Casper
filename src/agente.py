@@ -24,6 +24,7 @@ import unicodedata
 
 import avatar
 import cerebro
+import control
 import juicio
 import vivo
 
@@ -380,7 +381,13 @@ PERSONALES = frozenset({"correo_bandeja", "correo_buscar", "correo_leer", "corre
                         "boveda_buscar", "boveda_leer", "boveda_editar_nota", "boveda_borrar_nota",
                         # Fase 26: archivos, repos, documentos y salidas de scripts.
                         "ejecutar_python", "archivo_buscar", "archivo_leer", "archivo_escribir", "archivo_borrar",
-                        "repo_rama", "repo_revisar", "documento_crear", "documento_sobrescribir"})
+                        "repo_rama", "repo_revisar", "documento_crear", "documento_sobrescribir",
+                        # Fase 24: ventanas, portapapeles, controles y procesos dicen lo que
+                        # David tiene abierto (rutas, títulos, textos). Nunca a Nemotron.
+                        "brillo", "luz_nocturna", "no_molestar", "red_estado", "red_cambiar",
+                        "ventana", "ventana_cerrar", "portapapeles", "procesos", "proceso_matar",
+                        "ui_leer", "raton_clic", "teclado_escribir", "tecla_combo",
+                        "control_pantalla"})
 _PERSONAL = re.compile(r"correo|e-?mail|gmail|bandeja|calendario|agenda|evento|reunion|"
                        r"drive|documento|que sabes de mi|recuerdas|te dije|mi memoria|"
                        r"camara|webcam|mirame|pantalla|ventana|que ves|este error|lee esto|"
@@ -415,6 +422,10 @@ def elegir_cerebro(mensaje, env=None):
         return "gemini", nemotron
     if forzado == "gemini":
         return "gemini", None
+    # Fase 24: Terra (de pago) solo si David lo pide en el mensaje y hay clave.
+    # Nunca para conversar; sin clave duerme y sigue la elección de siempre.
+    if env.get("OPENAI_API_KEY") and control.pide_terra(mensaje):
+        return "terra", control.MODELO_TERRA
     if not env.get("GEMINI_API_KEY"):
         return "ollama", None  # sin nube: el local
     plano = _plano(mensaje)
@@ -430,6 +441,8 @@ def elegir_cerebro(mensaje, env=None):
 
 def nombre_modelo(modelo):
     m = (modelo or "").lower()
+    if "terra" in m:
+        return "GPT-6.1 Terra (OpenAI)"
     if "nemotron" in m:
         return "Nemotron (NVIDIA)"
     if "flash-lite" in m:
@@ -459,6 +472,11 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     # main.process_message la atrapa y responde el despachador.
     contexto = contexto or {}
     proveedor, preferido = elegir_cerebro(mensaje)
+    if proveedor == "terra":
+        return _turno_terra(mensaje, ejecutores)
+    # Pidió Terra pero está dormido: se dice, y las capas 1-2 lo intentan.
+    aviso_terra = (f"({control.AVISO_SIN_CLAVE})\n"
+                   if control.pide_terra(mensaje) and not control.terra_disponible() else "")
     anterior = [nombre_modelo(m) for m in ultimo_turno["modelos"]]
     inicial = cerebro.modelo_ollama() if proveedor == "ollama" else (preferido or modelo_para(0))
     nota = (f"\nModelo: este turno lo empiezas con {nombre_modelo(inicial)}"
@@ -499,7 +517,18 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
     ultimo_turno["modelos"] = list(conv.modelos)
     if texto and getattr(conv, "aviso", None):
         texto = conv.aviso + texto
-    return texto
+    return aviso_terra + texto if texto else texto
+
+
+def _turno_terra(mensaje, ejecutores):
+    # Fase 24: David pidió Terra. La sesión ES el turno (sin pasar por Gemini)
+    # y va por la puerta de juicio como cualquier herramienta.
+    ultimo_turno["modelos"] = [control.MODELO_TERRA]
+    _avisar([("control_pantalla", "", True)], ultimo_turno["modelos"])  # la cara: INDUSTRIAL
+    sesion = ejecutores.get("control_pantalla")
+    if sesion is None:
+        return "ERROR: la sesión de Terra no está disponible."
+    return sesion(objetivo=mensaje)
 
 
 AVISO_NEMOTRON_CAIDO = "(Nemotron no respondió; esta vez contesté con Gemini.)\n"

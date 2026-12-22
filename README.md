@@ -24,10 +24,14 @@ Casper is the same character in four forms, not four skins: the face changes on 
 
 Everything listed here exists in the code and is covered by tests. Where something is unfinished, it says so.
 
-- **Agent loop.** Every message goes to a plan → act → observe loop (up to 5 steps) over 59 tools. A tool that fails comes back to the model as an error to report, never as an invented result. If no model is reachable, a deterministic command dispatcher answers instead, offline.
+- **Agent loop.** Every message goes to a plan → act → observe loop (up to 5 steps) over 75 tools. A tool that fails comes back to the model as an error to report, never as an invented result. If no model is reachable, a deterministic command dispatcher answers instead, offline.
 - **Plans for bigger errands (Cognitive Engine).** A request with several actions («investiga X, resúmelo y anótalo») is split into up to 8 tasks with dependencies; independent tasks run two at a time, each one a normal agent turn with its own budget of 5 tools. The plan is saved in `casper.db`, shown when it starts, checked task by task, replanned once if a task fails, and resumed with «continúa». Simple chat never goes through it.
 - **Judgment before every tool (Judgment Engine).** Each tool call, whoever asks for it, goes through a permission gate in code, not in the prompt, and every decision is written to an audit log. «¿Qué has hecho hoy?» reads that log, grouped by plan task — even inside another request («ver notas y qué has hecho hoy»). «Detente» stops everything mid-turn. Details in *Design rules*.
 - **Hands on the computer (Execution Engine).** Casper runs Python in an isolated `sandbox/` folder (30 s limit, output captured, network allowed; «detente» kills the process), reads any file, and works in the folders I register («registra proyecto C:\Proyectos\x»): there it creates and edits files and documents (Markdown, txt, PDF, csv, xlsx, docx) without asking. In a git repo it works on a new `casper/...` branch — never on main/master — runs the tests and shows me the diff; committing, merging and pushing stay mine. Deleting always asks with the exact path and keeps a backup. `C:\Windows`, `Program Files`, other users' profiles, `.env`/credentials and Casper's own code and audit log are blocked in code.
+- **Control of the computer, cheapest layer first.** Three layers, all behind the same judgment gate:
+  - *System* (official, deterministic APIs): brightness, night light, Do Not Disturb, Wi-Fi/Bluetooth state, opening installed apps, bringing a window to the front, minimizing, maximizing, snapping left/right, the clipboard, and processes sorted by RAM or CPU. After every change Casper reads the state back; when Windows gives no way to check, it says so. Turning a radio off, closing a window (unsaved work) and killing a process (shown with its name and PID) ask first.
+  - *UI Automation* (structured, no screenshots): it reads the named controls of the active window and clicks or types into them by name, or clicks coordinates and presses key combos. Typing, clicking and key presses run on their own only when *my message in that turn* asks for them; text that came from a page or a document (prompt injection) still waits for a «sí». A button that sends, deletes, buys or installs always asks, even if I named it.
+  - *Terra* (GPT-6.1 Terra by OpenAI, paid, $1 / $5 per million tokens): a visual control session — screenshot → Terra proposes **one** action → judgment classifies it → it runs → new screenshot. Only when I ask («usa Terra», «controla la pantalla») or when the first two layers can't and I accept the estimated cost. Max 25 steps and $0.25 per session by default («configura terra pasos 30», «configura terra presupuesto 0.5»), the PANT indicator stays on, «detente» ends it, and the estimated cost of every session goes to the audit log. If Terra proposes deleting, sending, buying, installing or pressing Delete — judged from the real control under the click (UI Automation) and from Terra's own words, which can only add a confirmation, never remove one — it needs «si» + the approval code. Terra proposes; judgment decides. Without `OPENAI_API_KEY` Terra sleeps and says so; layers 1–2 keep working.
 - **A secret approval code.** Sensitive actions — a script that leaves the sandbox or would send file contents to the network, editing outside `C:\Proyectos`, deleting outside a known project — need «si» *plus* the code I set in `.env` (`CASPER_CODIGO`). It is compared by hash in code, never reaches a model or the chat history, and a wrong code cancels the action and is logged. Without the code configured, those actions are blocked.
 - **Autonomous brain.** There is no model picker: Casper chooses per message.
 
@@ -36,7 +40,10 @@ Everything listed here exists in the code and is covered by tests. Where somethi
   | Anything personal: vision, email, calendar, Drive, memory | Gemini (Flash-Lite by default) |
   | Hard reasoning, code, long analysis | Nemotron 3 Ultra (NVIDIA), or Gemini Pro if configured |
   | Everyday chat and quick facts | Gemini Flash-Lite, escalating if a turn grows into a plan |
+  | Visual computer control I explicitly ask for («usa Terra») | GPT-6.1 Terra (OpenAI, paid) — never for conversation |
   | No Gemini key, or no internet | Ollama, locally |
+
+  Nemotron never receives screenshots, file paths, window titles or the clipboard: every control tool counts as personal, so the rest of the turn stays on Gemini.
 
 - **Memory that learns, visibly.** Facts I ask it to keep («recuerda que…»), preferences it learned (including tone: «créete un poco sabelotodo»), and one *episode* per day — a summary the model writes on the first start of the next day, so «¿qué hablamos ayer?» is answered from a real record, with its date. «¿Qué has aprendido de mí?» lists all of it, numbered; «olvida 3» deletes any item. If there is no episode for a day, Casper says so instead of inventing one.
 - **Live eyes.** «Mírame en vivo» / «mira mi pantalla en vivo» start a session that lasts until «deja de mirar» or a click on the indicator.
@@ -68,8 +75,10 @@ flowchart LR
     B --> G[Gemini]
     B --> N[Nemotron]
     B --> O[Ollama]
+    B -->|«usa Terra»| TE["Terra session<br/>screenshot → 1 action"]
+    TE --> J
     A --> J["Judgment gate<br/>classes + audit log"]
-    J --> T["Tools<br/>(commands, accounts, eyes, research)"]
+    J --> T["Tools<br/>(commands, accounts, eyes, research, computer control)"]
     A -.->|no model reachable| D
 ```
 
@@ -81,6 +90,8 @@ flowchart LR
 | `juicio.py` | Judgment engine: permission classes, audit log, kill switch, duplicate protection, «¿qué has hecho hoy?» |
 | `cerebro.py` | System prompt, tool definitions, calls to Gemini / Nemotron / Ollama |
 | `memoria.py` | SQLite memory: facts, history, daily episodes, preferences, live-session log |
+| `control.py` | Computer control: system APIs, UI Automation, Terra sessions (steps, budget, cost) |
+| `ejecucion.py` | Execution engine: Python sandbox, files, repos, documents |
 | `ojos.py` / `vivo.py` | One-shot vision / live sessions: capture, MediaPipe perception, sampling, HUD |
 | `investigacion.py` | Web research with dated sources |
 | `conectores/` | Gmail, Calendar, Drive, Spotify, GitHub (and a template for new apps) |
@@ -96,6 +107,8 @@ flowchart LR
   - *Confirm*: sending an email, creating an event, deleting a note, changing a playlist. Proposed first, run only after «sí».
   - *Policy*: a per-project rule I set once. The mechanism exists; no tool uses it yet.
   - *Blocked*: touching its own permissions, credentials or `.env`, the audit log or the kill switch — including any tool whose arguments point at those files. Rejected outright, with no yes/no offered.
+
+  One narrow exception to *Confirm*: mouse clicks, typing, key combos and entering a Terra session run without asking when my own message in that turn asks for exactly that (the text to type must appear in what I wrote). It never skips an approval-code action, and buttons that send, delete, buy or install always ask.
 
   A tool with no class is treated as *Confirm*: new things are born protected. The class table is read-only at runtime. Shutting down, restarting and locking are never available to the model at all.
 - **Everything is audited.** Each decision (ran, confirmed, refused, blocked, stopped, duplicate) goes to an `auditoria` table in `casper.db`. There is no command, tool or variable that turns it off.
@@ -133,7 +146,7 @@ flowchart LR
 | 21 | Self-improvement: learns from its failures against an evaluation suite that must keep passing; improves its behaviour, never its goals | ⏳ |
 | 22 | Embodiment: Casper as the brain inside the Salvino glasses | ⏳ |
 | 23 | Live eyes: local perception, HUD view, floating avatar | ✅ |
-| 24 | Full computer control: brightness, display, power, files, apps, devices — nothing is deleted without my OK | ⏳ |
+| 24 | Computer control in three layers: system APIs, UI Automation, and paid visual control with Terra — nothing is deleted, sent or bought without my OK | ✅ |
 | 25 | Memory: PERFIL.md, contradictions and dedup in code, FTS5 recall with a context budget, skills, Obsidian vault | ✅ |
 | 26 | Execution Engine: Python sandbox, work in registered folders and repos (branch + tests + diff), documents, approval code for sensitive actions | ✅ |
 | 27 | Cognitive Engine: plans with dependencies, a tool budget per task, verifier, resume without repeating writes | ✅ |
@@ -145,7 +158,7 @@ Personal project — not intended for others to run (yet). It is built around my
 
 ## Tests
 
-583 tests, all simulated: no camera, microphone, network or real API is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+645 tests, all simulated: no camera, microphone, network, real API or system setting (brightness, windows, processes, mouse, keyboard) is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
 
 ```powershell
 .venv\Scripts\python -m pytest
@@ -158,6 +171,9 @@ Personal project — not intended for others to run (yet). It is built around my
 - While the Google app stays in "testing" mode, Google expires its permission every 7 days; reconnecting is one command.
 - Ollama cannot see: without Gemini, vision answers honestly that it isn't available.
 - No WhatsApp: there is no official API for personal accounts.
+- Computer control (Phase 24) is covered by simulated tests; on the real machine I only checked the read side (brightness, radios, UI Automation tree, App Paths). Setting things and full Terra sessions still need a hands-on session, and Terra's request format follows OpenAI's documented computer-use API, not a live call.
+- Brightness only works on laptop panels (external monitors don't expose it to Windows). Night light has no official API: it is read from an undocumented registry value and changed by clicking its button in Settings, so a Windows update can break it. Do Not Disturb is the "notifications off" setting; the shell may take a moment to reflect it. «Abrir app» only launches apps registered in Windows' App Paths (Chrome, Edge, Office…), never a bare system executable; Store apps like Spotify may not be found.
+- Destructive-action detection in Terra relies on the control's name under the click and on Terra's words; a button with no name, or an Enter that submits a form, can slip past it. «Detente» takes effect between steps: if Terra is mid-request, nothing else runs after it answers.
 - The sandbox is two layers (static analysis plus a Python audit hook), not an OS-level jail: it stops accidents and prompt-injected scripts, not a determined attacker using `ctypes`. Real isolation would need Windows Sandbox or a container.
 
 ## License
