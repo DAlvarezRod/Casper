@@ -323,6 +323,9 @@ def _pausar_nube(sesion, error, ahora):
     else:
         sesion.pausa_hasta, motivo = ahora + PAUSA_SIN_RED, "Gemini no responde"
     sesion.motivo_pausa = motivo
+    if "cuota" in motivo:
+        import eventos  # Fase 28: la regla «la cuota» lo oye
+        eventos.emitir("cuota", motivo)
     return (f"{motivo}: sigo percibiendo la {NOMBRE[sesion.fuente]} en local (si estás, si "
             "algo se mueve), pero no entiendo lo que veo hasta que vuelva. No voy a fingir que lo veo.")
 

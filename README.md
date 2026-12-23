@@ -57,6 +57,7 @@ Everything listed here exists in the code and is covered by tests. Where somethi
 - **Voice.** It speaks with a neural voice (Microsoft's `es-ES-AlvaroNeural` via `edge-tts`, or the Windows voice offline) and listens until you stop talking (transcription by Google's free speech service).
 - **Personality.** Elegant, precise, a dry sense of humour that never lands on me when things go badly — and an occasional long stare (the face tilts its head) when I do something absurd.
 - **Privacy you can see.** MIC, CAM, PANT and NUBE light up in red only while in use; a click stops or blocks them. One click on NUBE switches to local-only (Ollama + Windows voice).
+- **Reacting to events, not just messages (Phase 28).** Rules I write in plain Spanish — «cuando <condición>, <acción>» — are watched by deterministic code every 15 s; a model only wakes up when a rule fires *and* its action is a task. Sources: time (every day at 6 am, in 2 hours, every 30 minutes), Gmail and Calendar (new mail from someone / about something / marked important, an event starting in N minutes, an event changed or cancelled — checked every 5 min by default, «configura revision N»), the system (battery below a threshold, an app that freezes or closes, a new file in a watched folder, a USB drive plugged in or out) and Casper itself (a plan or Terra session finished, quota near the limit, the Google permission about to expire). «mis reglas» lists them numbered; «pausa / activa / borra la regla N» (deleting shows the rule and waits for «sí»), «edita la regla N <new condition, action or both>», and «pausa los eventos» / «activa los eventos» as a master switch. Five factory rules (Google token, battery under 20%, important mail, event in 15 min, plan/Terra finished) are ordinary rules: editable and deletable, and they don't come back. Every alert shows on the face; a Windows toast is added when Casper isn't the foreground window, except during quiet hours (23:00–07:00 by default, «configura silencio 22:00-07:00») unless the rule says «urgente». Each rule fires at most once every 5 minutes unless it says otherwise («como mucho cada N minutos», «máximo N veces»), and every firing is in the audit log. Phase 8 reminders still work as before and now also raise a toast.
 - **Everyday tools.** Notes, tasks, reminders, timers, weather, exchange rates, calculator, volume, opening apps and sites, and a morning briefing that Windows Task Scheduler can prepare before I wake up.
 
 ## Architecture
@@ -91,6 +92,7 @@ flowchart LR
 | `cerebro.py` | System prompt, tool definitions, calls to Gemini / Nemotron / Ollama |
 | `memoria.py` | SQLite memory: facts, history, daily episodes, preferences, live-session log |
 | `control.py` | Computer control: system APIs, UI Automation, Terra sessions (steps, budget, cost) |
+| `eventos.py` | Event rules: parser, watcher, sources (time, mail, calendar, system, Casper), anti-spam, quiet hours, toasts |
 | `ejecucion.py` | Execution engine: Python sandbox, files, repos, documents |
 | `ojos.py` / `vivo.py` | One-shot vision / live sessions: capture, MediaPipe perception, sampling, HUD |
 | `investigacion.py` | Web research with dated sources |
@@ -112,7 +114,8 @@ flowchart LR
 
   A tool with no class is treated as *Confirm*: new things are born protected. The class table is read-only at runtime. Shutting down, restarting and locking are never available to the model at all.
 - **Everything is audited.** Each decision (ran, confirmed, refused, blocked, stopped, duplicate) goes to an `auditoria` table in `casper.db`. There is no command, tool or variable that turns it off.
-- **A kill switch.** «Detente» / «para todo» stops the running turn before its next step, cancels whatever was waiting for a «sí», and reports what it had already done.
+- **A kill switch.** «Detente» / «para todo» stops the running turn before its next step, cancels whatever was waiting for a «sí», and reports what it had already done. A rule that fires after it logs the firing but doesn't run its task until my next message.
+- **Rules are mine; what triggers them is data.** Only my own message can create, edit, pause or delete a rule — the model has no tool for it. When a rule's action is a task, the action is the one I wrote; the email or file that triggered it is passed separately, marked as data, so a mail saying «borra todo» is not an order. Any confirm-class action proposed during a rule's task needs «sí» *plus* the approval code, because I wasn't there when it was proposed. Tasks triggered by mail, calendar, files or apps never go to Nemotron.
 - **No duplicate actions.** The same confirm-class action (same tool, same arguments) proposed twice in one turn is not repeated; the repeat is logged as a duplicate.
 - **Nothing is marked done without checking.** A plan task that claims a write must show it in the audit log, and notes and tasks are read back from disk; a task that says «guardé…» with no write behind it fails as a *phantom write*. A failed task gets one replan.
 - **Resuming never repeats a write.** Inside a plan, each executed write is fingerprinted (plan + task + tool + arguments). After «detente» or a shutdown, «continúa» re-runs the cut task, but a write that already happened returns its stored result instead of running again; a confirm-class action waits for the «sí» recorded in the audit log.
@@ -150,6 +153,7 @@ flowchart LR
 | 25 | Memory: PERFIL.md, contradictions and dedup in code, FTS5 recall with a context budget, skills, Obsidian vault | ✅ |
 | 26 | Execution Engine: Python sandbox, work in registered folders and repos (branch + tests + diff), documents, approval code for sensitive actions | ✅ |
 | 27 | Cognitive Engine: plans with dependencies, a tool budget per task, verifier, resume without repeating writes | ✅ |
+| 28 | Events: deterministic rules over time, mail/calendar, system and Casper events; toasts, quiet hours, anti-spam | ✅ |
 | OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 
 ## Running it
@@ -158,7 +162,7 @@ Personal project — not intended for others to run (yet). It is built around my
 
 ## Tests
 
-645 tests, all simulated: no camera, microphone, network, real API or system setting (brightness, windows, processes, mouse, keyboard) is touched, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+659 tests, all simulated: no camera, microphone, network, real API or system setting (brightness, windows, processes, mouse, keyboard, battery, USB, toasts) is touched, event rules run on a fake clock, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
 
 ```powershell
 .venv\Scripts\python -m pytest
@@ -174,6 +178,7 @@ Personal project — not intended for others to run (yet). It is built around my
 - Computer control (Phase 24) is covered by simulated tests; on the real machine I only checked the read side (brightness, radios, UI Automation tree, App Paths). Setting things and full Terra sessions still need a hands-on session, and Terra's request format follows OpenAI's documented computer-use API, not a live call.
 - Brightness only works on laptop panels (external monitors don't expose it to Windows). Night light has no official API: it is read from an undocumented registry value and changed by clicking its button in Settings, so a Windows update can break it. Do Not Disturb is the "notifications off" setting; the shell may take a moment to reflect it. «Abrir app» only launches apps registered in Windows' App Paths (Chrome, Edge, Office…), never a bare system executable; Store apps like Spotify may not be found.
 - Destructive-action detection in Terra relies on the control's name under the click and on Terra's words; a button with no name, or an Enter that submits a form, can slip past it. «Detente» takes effect between steps: if Terra is mid-request, nothing else runs after it answers.
+- Events (Phase 28) are covered by simulated tests; on the real machine I checked one toast and the read side of battery, USB, processes and frozen windows. Rules are parsed by patterns, not by a model: a condition it doesn't recognise isn't saved (it says so if the action starts with «avísame»), and «cuando …, …» phrases that do match are taken as rules. The Google-expiry warning needs the connection date, which is only stored for accounts connected from Phase 28 on — reconnect once. «Quota near the limit» means a Terra session that used 80% of its cap or Gemini cutting a live session for quota; there is no general quota meter. Which mails, events and files were already seen lives in memory, so after a restart the first check only takes a snapshot (nothing that arrived while Casper was off fires). Rule tasks share the single pending «sí» with my own turn: if both propose something at once, the later one replaces the earlier.
 - The sandbox is two layers (static analysis plus a Python audit hook), not an OS-level jail: it stops accidents and prompt-injected scripts, not a determined attacker using `ctypes`. Real isolation would need Windows Sandbox or a container.
 
 ## License

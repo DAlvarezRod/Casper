@@ -34,6 +34,7 @@ import agente  # noqa: E402
 import avatar  # noqa: E402
 import cerebro  # noqa: E402
 import diseno as d  # noqa: E402
+import eventos  # noqa: E402
 import juicio  # noqa: E402
 import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
@@ -343,7 +344,12 @@ class Cara:
             self._avatar(alto)
         # Los recordatorios suenan en el hilo del temporizador: el aviso
         # entra por la cola para tocar tkinter desde su propio hilo.
-        casper._AVISO_RECORDATORIO = self._encolar_aviso
+        # Fase 28: además, toast si Casper no está delante (con el horario silencioso).
+        casper._AVISO_RECORDATORIO = lambda t: eventos.notificar(
+            texto_aviso(t), al_cara=lambda _: self._encolar_aviso(t))
+        eventos.al_avisar = lambda t: self.cola.put(lambda: self.aviso(t, crudo=True))
+        self._frente = False  # lo refresca _pintar_vivo: el hilo de eventos no toca tkinter
+        eventos.es_frontal = lambda: self._frente
         vivo.al_avisar = self._encolar_aviso  # Fase 23: alertas y cuota de la sesión en vivo
         # Cada paso del bucle agente llega desde el hilo del turno: por la cola.
         agente.al_paso = lambda h, m: self.cola.put(lambda: self._paso(h, m))
@@ -462,7 +468,8 @@ class Cara:
                            for f in activas)
         if self.compacto is not None:
             self.compacto_vivo.config(text=estado)
-        if ver_flotante(vivo.activa("pantalla"), self._al_frente(), self.compacto is not None):
+        self._frente = self._al_frente()
+        if ver_flotante(vivo.activa("pantalla"), self._frente, self.compacto is not None):
             self.abrir_flotante()
             self.flotante_vivo.config(text=texto_indicador(
                 "PANT", True, vivo.transcurrido("pantalla")))
@@ -1106,10 +1113,11 @@ class Cara:
     def _encolar_aviso(self, texto):
         self.cola.put(lambda: self.aviso(texto))
 
-    def aviso(self, texto):
-        self.aviso_lbl.config(text=texto_aviso(texto) + "     ✕")
+    def aviso(self, texto, crudo=False):
+        texto = texto if crudo else texto_aviso(texto)  # crudo: avisos de reglas (Fase 28)
+        self.aviso_lbl.config(text=texto + "     ✕")
         self.aviso_lbl.pack(fill="x", padx=28, pady=(0, 10), after=self.lbl_estado)
-        self._chat("casper", texto_aviso(texto))
+        self._chat("casper", texto)
         if self.compacto is None:
             self.mostrar()
 
@@ -1391,6 +1399,7 @@ def iniciar():
     cara = Cara()
     # Los recordatorios guardados vuelven a programarse, igual que en la CLI.
     casper._reprogramar_recordatorios()
+    eventos.iniciar()  # Fase 28: el vigilante de reglas
 
     def accion(metodo):
         return lambda icon, item: cara.cola.put(metodo)

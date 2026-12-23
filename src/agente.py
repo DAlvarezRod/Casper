@@ -501,7 +501,9 @@ def pensar(mensaje, ejecutores, usuario, contexto=None, max_pasos=MAX_PASOS):
         # el principio: ni un paso va a Nemotron (como tras ver_camara).
         # Fase 25: igual si el turno trae recuerdos, skill o bóveda: lo usa,
         # así que va solo a Gemini (Nemotron nunca ve ese contenido).
-        conv.personal = bool(vivo.activas()) or usa_memoria(contexto)
+        # Fase 28: la tarea de una regla disparada por correo, calendario, archivo o app, igual.
+        conv.personal = (bool(vivo.activas()) or usa_memoria(contexto)
+                         or getattr(juicio.origen, "personal", False))
         try:
             texto = _turno(conv, ejecutores, max_pasos)
         except Exception as e:

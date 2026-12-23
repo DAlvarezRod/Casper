@@ -24,6 +24,7 @@ import boveda
 import cerebro
 import control
 import ejecucion
+import eventos
 import investigacion
 import juicio
 import main
@@ -120,4 +121,13 @@ def _entorno_limpio(monkeypatch, tmp_path):
         raise OSError("sistema real bloqueado en las pruebas")
     for nombre in control.PRIMITIVAS:
         monkeypatch.setattr(control, nombre, _sin_sistema)
+    # Fase 28: ninguna fuente real de eventos (correo, batería, USB...), ningún
+    # toast real ni hilo vigilante; cada prueba pone sus fuentes falsas.
+    monkeypatch.setattr(eventos, "fuentes", {**{k: _sin_sistema for k in eventos.fuentes},
+                                             "reloj": eventos.fuentes["reloj"]})
+    monkeypatch.setattr(eventos, "_toast", _sin_sistema)
+    monkeypatch.setattr(eventos, "al_avisar", lambda texto: None)
+    monkeypatch.setattr(eventos, "es_frontal", lambda: False)
+    monkeypatch.setattr(eventos, "iniciar", lambda: None)
+    eventos.reiniciar_estado()
     monkeypatch.setattr(ojos, "en_uso", {"camara": False, "pantalla": False})

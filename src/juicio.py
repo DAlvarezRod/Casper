@@ -327,6 +327,11 @@ pendiente = {"nombre": None, "funcion": None, "herramienta": None, "huella": Non
 turno = {"huellas": set(), "desde": 0}
 # Kill switch: «detente», «para todo» o clic en el estado de la cara.
 parada = threading.Event()
+# Fase 28: el hilo que corre la tarea de una regla marca regla=True (David no
+# está delante: toda CONFIRMAR pide sí + código) y personal=True si el evento
+# trae correo, calendario, archivos o apps (nunca a Nemotron). Por hilo: un
+# turno de David a la vez no se contagia.
+origen = threading.local()
 
 
 def nuevo_turno():
@@ -431,6 +436,8 @@ def decidir(nombre, argumentos, funcion, propuesta=None, reforzada=None, pedida=
         motivo = reforzada(**argumentos) if reforzada else None
     except TypeError:
         motivo = None  # argumentos inválidos: la herramienta lo dirá al correr
+    if c == CONFIRMAR and getattr(origen, "regla", False):
+        motivo = motivo or "la propuso una regla automática, no tú en este momento"
     if motivo:
         if not codigo_configurado():
             auditar(nombre, c, "bloqueada", f"sin CASPER_CODIGO: {motivo}")
@@ -523,6 +530,7 @@ _FRASE = {
     "sesión": "{h}: {r}",
     "código incorrecto": "{h}: escribieron un código de aprobación equivocado y lo cancelé",
     "David": "{h}: tú lo ordenaste → {r}",
+    "disparo": "{h}: se disparó → {r}",
 }
 MAX_LINEAS_HOY = 30
 

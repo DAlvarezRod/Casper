@@ -218,6 +218,9 @@ def _estado_plan(plan, estado):
     plan["estado"] = estado
     _db("UPDATE planes SET estado = ?, replanificado = ? WHERE id = ?",
         (estado, plan["replanificado"], plan["id"]))
+    if estado in ("terminado", "fallido"):  # Fase 28: la regla «termine un plan» lo oye
+        import eventos
+        eventos.emitir("plan", f"El plan {plan['id']} quedó {estado}: {plan['objetivo'][:80]}")
 
 
 # --- Ejecutar una tarea ---
