@@ -45,6 +45,7 @@ import ojos  # noqa: E402
 import preferencias  # noqa: E402
 import prueba_micro  # noqa: E402
 import siempre  # noqa: E402
+import silbido  # noqa: E402
 import vivo  # noqa: E402
 import voz  # noqa: E402
 
@@ -292,6 +293,8 @@ class Boton(tk.Label):
 
 
 class Cara:
+    _por_silbido = False  # Fase 11: la escucha en curso la despertó un silbido
+
     def __init__(self):
         self.prefs = preferencias.cargar()
         self.cola = queue.Queue()  # trabajo para el hilo de tkinter
@@ -375,6 +378,13 @@ class Cara:
         self._pintar_recuerdo()
         self.en_fondo(casper.consolidar_memoria, lambda r: self._pintar_recuerdo())
         self._registrar_atajo()
+        # Fase 11: el silbido. Hilo propio; solo abre el micro con el interruptor encendido.
+        silbido.cargar()
+        threading.Thread(target=silbido.escuchar, daemon=True, name="casper-silbido",
+                         args=(self._silbido_pausado,
+                               lambda r: self.cola.put(lambda: self._silbido(r)),
+                               lambda e: self.cola.put(lambda: self._anotar(f"silbido: {e}")))
+                         ).start()
 
     def _pintar_recuerdo(self):
         hoy = date.today()
@@ -478,6 +488,8 @@ class Cara:
         elif not en_pausa and self.estado == "desconectado":
             self._evento("red")
         self._vigilar_escucha()
+        if self.var_silbido.get() != silbido.estado["activo"]:
+            self.var_silbido.set(silbido.estado["activo"])  # cambiado por comando
         self._pintar_barra()
         self._pintar_vivo()
         self.root.after(1000, self._tick_lento)
@@ -714,7 +726,12 @@ class Cara:
 
     def detener(self, clave):
         # Los indicadores de privacidad se pueden detener desde la barra.
-        if clave == "mic":
+        if clave == "mic" and silbido.estado["activo"] and not self.ocupado:
+            # Fase 11: MIC encendido por el silbido: el clic lo apaga (y queda apagado).
+            silbido.encender(False)
+            self.var_silbido.set(False)
+            self._anotar("escucha del silbido apagada por David (MIC)")
+        elif clave == "mic":
             voz.detener.set()
             self._anotar("micrófono detenido por David")
         elif clave in ("camara", "pantalla") and vivo.activa(clave):
@@ -1102,9 +1119,10 @@ class Cara:
         self._evento(evento)
 
     # -- voz --
-    def voz(self):
+    def voz(self, por_silbido=False):
         if self.ocupado:
             return
+        self._por_silbido = por_silbido
         self.modo_voz = True
         self._ir_al_chat()
         self.lienzo_chat.pack_forget()  # modo voz: fuera lo innecesario, el rostro crece
@@ -1127,6 +1145,15 @@ class Cara:
             return  # el vigilante ya cerró esta escucha; el hilo colgado llegó tarde
         texto, error = resultado if isinstance(resultado, tuple) else (None, resultado)
         self._listo()
+        if error and self._por_silbido and error in (voz.SIN_VOZ, voz.NO_ENTENDI):
+            # Fase 11: silbido sin orden detrás (o un falso positivo): a dormir, sin ruido.
+            self._por_silbido = False
+            self._salir_modo_voz()
+            self._evento("inactivo")
+            self._anotar("silbido sin orden: vuelvo a dormir")
+            juicio.auditar("silbido", "evento", "sin orden", error)
+            return
+        self._por_silbido = False
         if error:
             self._salir_modo_voz()
             self._chat("casper", error)
@@ -1153,6 +1180,32 @@ class Cara:
         if self.conversando:
             self.lienzo_chat.pack(fill="both", expand=True, padx=12)
         self._animar_alto_avatar()
+
+    # -- Fase 11: silbido --
+    def _silbido_pausado(self):
+        # Llamado desde el hilo del silbido: nada de tkinter, solo leer estado.
+        # Pausa en sesión de voz, turno, medidor o prueba, y mientras Casper habla
+        # (no se despierta con su propia voz).
+        return self.ocupado or self.modo_voz or self._medidor or voz.hablando["motor"] is not None
+
+    def _silbido(self, r):
+        # El hilo ya cerró su micro. Cada disparo queda en la auditoría con sus
+        # números: así un falso positivo se recalibra con evidencia.
+        juicio.auditar("silbido", "evento", "disparo", silbido.resumen(r))
+        if self.ocupado or self.modo_voz:
+            return  # empezó otra cosa mientras llegaba por la cola
+        self._anotar(f"silbido: {silbido.resumen(r)}")
+        self.invocar()
+        self.voz(por_silbido=True)
+
+    def _guardar_silbido(self):
+        silbido.encender(self.var_silbido.get())
+        self._anotar(f"escucha del silbido {'encendida' if self.var_silbido.get() else 'apagada'}")
+
+    def _guardar_sensibilidad(self, valor):
+        n = silbido.fijar_sensibilidad(float(valor))
+        self.lbl_silbido.config(text=f"Sensibilidad {n}: el silbido debe superar el fondo en "
+                                     f"{silbido.snr_min_db(n):.0f} dB (5 = calibrada).")
 
     # -- avisos de recordatorio --
     def _encolar_aviso(self, texto):
@@ -1330,6 +1383,26 @@ class Cara:
                        bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO, activebackground=d.NEGRO,
                        activeforeground=d.BLANCO, font=self.F("texto", 10),
                        highlightthickness=0, bd=0).pack(anchor="w", padx=40)
+        # Fase 11: despertar con el silbido.
+        self.var_silbido = tk.BooleanVar(value=self.prefs["silbido"])
+        tk.Checkbutton(v, text="Escuchar silbido (despierta a Casper)", variable=self.var_silbido,
+                       command=self._guardar_silbido, bg=d.NEGRO, fg=d.BLANCO,
+                       selectcolor=d.GRAFITO, activebackground=d.NEGRO, activeforeground=d.BLANCO,
+                       font=self.F("texto", 10), highlightthickness=0, bd=0).pack(anchor="w", padx=40)
+        escala = tk.Scale(v, from_=silbido.SENSIBILIDAD_RANGO[0], to=silbido.SENSIBILIDAD_RANGO[1],
+                          orient="horizontal", length=220, resolution=1, bg=d.NEGRO, fg=d.BLANCO,
+                          troughcolor=d.GRAFITO, highlightthickness=0, bd=0,
+                          font=self.F("tecnica", 9))
+        escala.set(self.prefs["silbido_sensibilidad"])
+        escala.config(command=self._guardar_sensibilidad)  # después del set: no reescribe al abrir
+        escala.pack(anchor="w", padx=40)
+        self.lbl_silbido = nota(v, text="Sensibilidad: 5 = calibrada con tu prueba real; más alta "
+                                        "oye silbidos más débiles (y más falsos positivos).")
+        nota(v, text="Escucha 100 % local: nada se graba ni se sube; MIC encendido mientras "
+                     "escucha. Se pausa mientras hablas con Casper, mientras él habla o si otra "
+                     "app usa el micro (una llamada). IMPORTANTE: desactiva las mejoras de audio "
+                     "del micrófono en Windows (Configuración > Sistema > Sonido > tu micrófono > "
+                     "Mejoras de audio: Desactivado); con ellas el silbido se borra (RMS 1).")
 
         # Fase 11: prueba de micrófono (antes del detector de silbido).
         titulo("MICRÓFONO", der)
@@ -1597,6 +1670,7 @@ def iniciar(bandeja=False):
     cara.root.mainloop()
     vivo.parar()  # Fase 23: al cerrar, la cámara nunca queda abierta
     voz.detener.set()  # Fase 11: ni el micrófono (medidor o prueba en curso)
+    silbido.parar.set()  # ni la escucha del silbido
     siempre.quitar_atajo()
     icono.stop()
     cara.root.destroy()
