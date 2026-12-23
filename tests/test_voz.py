@@ -355,3 +355,44 @@ def test_detener_corta_la_escucha(monkeypatch):
     monkeypatch.setattr(voz, "sd", SDQueSePara())
     monkeypatch.setattr(voz, "sr", FakeSR(resultado="no debería"))
     assert voz.escuchar() == (None, "Escucha detenida.")
+
+
+# --- Fase 11: sesión de voz que siempre termina, con MIC honesto ---
+
+def test_mic_encendido_solo_mientras_graba_y_transcripcion_con_tope(monkeypatch):
+    abierto_al_grabar, abierto_al_transcribir, reconocedores = [], [], []
+
+    class SRConTope(FakeSR):
+        def Recognizer(self):
+            rec = super().Recognizer()
+            reconocedores.append(rec)
+            return rec
+
+    monkeypatch.setattr(voz, "sd", FakeSD())
+    monkeypatch.setattr(voz, "sr", SRConTope(resultado="hola"))
+    texto = voz.escuchar(al_nivel=lambda n: abierto_al_grabar.append(voz.micro["abierto"]),
+                         al_transcribir=lambda: abierto_al_transcribir.append(voz.micro["abierto"]))
+    assert texto == ("hola", None)
+    assert abierto_al_grabar and all(abierto_al_grabar)
+    assert abierto_al_transcribir == [False]  # el micro ya se cerró: la cara sale de LISTENING
+    # Google nunca puede dejar a Casper colgado: la transcripción tiene tope.
+    assert reconocedores[0].operation_timeout == voz.RECONOCER_MAX
+    assert voz.micro["abierto"] is False
+
+
+def test_mic_se_apaga_aunque_la_grabacion_falle(monkeypatch):
+    class SDQueSeCae(FakeSD):
+        def RawInputStream(self, callback, **kw):
+            class Roto(FakeStream):
+                def __enter__(self):
+                    raise OSError("Unanticipated host error")
+            return Roto([], callback)
+
+    monkeypatch.setattr(voz, "sd", SDQueSeCae())
+    monkeypatch.setattr(voz, "sr", FakeSR(resultado="no"))
+    monkeypatch.setattr(voz.sd, "_terminate", lambda: None, raising=False)
+    monkeypatch.setattr(voz.sd, "_initialize", lambda: None, raising=False)
+    llamado = []
+    texto, error = voz.escuchar(al_transcribir=lambda: llamado.append(1))
+    assert texto is None and "No pude acceder" in error
+    assert voz.micro["abierto"] is False and llamado == []

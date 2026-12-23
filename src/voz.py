@@ -9,6 +9,7 @@
 # - sounddevice: graba del micrófono (su rueda de Windows trae PortAudio).
 # - SpeechRecognition: convierte audio en texto (Google, gratis, sin clave).
 import array
+import contextlib
 import ctypes
 import math
 import os
@@ -55,6 +56,7 @@ ESPERA_MAX = 8.0       # s esperando a que empiece a hablar
 TOPE = 60.0            # s máximos de una sola intervención
 UMBRAL_VOZ = 500       # RMS int16 mínimo para contar como voz
 FACTOR_RUIDO = 2.5     # la voz debe superar así el ruido de fondo del arranque
+RECONOCER_MAX = 10     # s máximos esperando a Google: sin tope, la cara se quedaba colgada (18 dic)
 
 
 def nivel(datos):
@@ -222,21 +224,37 @@ def hablar(texto, al_palabra=None):
 # La cara lo activa al pulsar el indicador MIC: la grabación se corta ya.
 detener = threading.Event()
 
+# Fase 11: la verdad de si el micrófono está abierto ahora mismo. La cara
+# enciende MIC con esto, no con su propio estado: así se ve también cuando
+# graba «escuchar» escrito en el chat o la prueba de micrófono.
+micro = {"abierto": False}
 
-def _grabar(al_nivel):
-    # Graba por bloques hasta que fin_de_escucha lo diga. Devuelve
-    # (bytes, niveles). al_nivel(rms) alimenta las ondas de la cara.
+
+@contextlib.contextmanager
+def microfono():
+    # Abre el micrófono por bloques de BLOQUE s; leer() da el siguiente
+    # (bytes int16). Si el micro deja de mandar 3 s, leer() lanza queue.Empty.
     bloques_q = queue.Queue()
-    tam = int(MUESTRAS_POR_SEGUNDO * BLOQUE)
 
     def recibir(indata, frames, tiempo, estado):
         bloques_q.put(bytes(indata))
 
-    audio, niveles = bytearray(), []
     with sd.RawInputStream(samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16",
-                           blocksize=tam, callback=recibir):
+                           blocksize=int(MUESTRAS_POR_SEGUNDO * BLOQUE), callback=recibir):
+        micro["abierto"] = True
+        try:
+            yield lambda: bloques_q.get(timeout=3)
+        finally:
+            micro["abierto"] = False
+
+
+def _grabar(al_nivel):
+    # Graba por bloques hasta que fin_de_escucha lo diga. Devuelve
+    # (bytes, niveles). al_nivel(rms) alimenta las ondas de la cara.
+    audio, niveles = bytearray(), []
+    with microfono() as leer:
         while not fin_de_escucha(niveles) and not detener.is_set():
-            datos = bloques_q.get(timeout=3)  # el micro dejó de mandar: algo falló
+            datos = leer()
             audio += datos
             niveles.append(nivel(datos))
             if al_nivel:
@@ -244,8 +262,10 @@ def _grabar(al_nivel):
     return bytes(audio), niveles
 
 
-def escuchar(al_nivel=None):
+def escuchar(al_nivel=None, al_transcribir=None):
     # Devuelve (texto, error): solo uno de los dos tiene valor.
+    # al_transcribir() avisa de que el micro ya se cerró y empieza la
+    # transcripción: la cara deja de mostrar LISTENING (Fase 11).
     # Separar el éxito del error en dos valores es más claro que
     # devolver un mensaje que podría confundirse con una transcripción.
     if sd is None:
@@ -267,6 +287,8 @@ def escuchar(al_nivel=None):
             return None, causa_micro(e)
     if detener.is_set():
         return None, "Escucha detenida."
+    if al_transcribir:
+        al_transcribir()
     if _es_silencio(audio):
         # Silencio digital: no es que hablara bajo, es que no entró sonido.
         return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "
@@ -285,6 +307,7 @@ def escuchar(al_nivel=None):
             wf.setframerate(MUESTRAS_POR_SEGUNDO)
             wf.writeframes(audio)
         rec = sr.Recognizer()
+        rec.operation_timeout = RECONOCER_MAX
         with sr.AudioFile(ruta) as fuente:
             datos = rec.record(fuente)
         texto = rec.recognize_google(datos, language="es-ES")

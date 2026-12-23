@@ -199,3 +199,65 @@ def test_flota_sin_rebotar():
 def test_voces_configurables_con_una_local():
     assert cara.VOCES[0][1] == "es-ES-AlvaroNeural"
     assert any(v is None for _, v in cara.VOCES)  # la opción que no sale del equipo
+
+
+# --- Fase 11: la escucha nunca se queda atascada en LISTENING ---
+
+def test_escucha_colgada_solo_si_listening_sin_micro():
+    assert cara.escucha_colgada("escuchando", False, desde=0, ahora=cara.ARRANQUE_MICRO_MAX + 1)
+    assert not cara.escucha_colgada("escuchando", False, desde=0, ahora=1)   # aún abriendo
+    assert not cara.escucha_colgada("escuchando", True, desde=0, ahora=999)  # grabando de verdad
+    assert not cara.escucha_colgada("pensando", False, desde=0, ahora=999)
+
+
+def _cara_de_voz():
+    c = _cara_sin_ventana()
+    c.modo_voz, c._sesion_voz, c.estado = True, 1, "escuchando"
+    hechos = []
+    c._listo = lambda evento="listo": hechos.append(("listo", evento))
+    c._salir_modo_voz = lambda: hechos.append("salir_voz")
+    c._chat = lambda quien, texto: hechos.append((quien, texto))
+    c.enviar = lambda texto, hablar=False: hechos.append(("enviar", texto))
+    c.parar_todo = lambda: hechos.append("parar")
+    return c, hechos
+
+
+def test_detente_dicho_cierra_la_sesion_de_voz_sin_turno():
+    c, hechos = _cara_de_voz()
+    c._escuchado(("Detente", None), 1)
+    assert hechos == [("listo", "listo"), "salir_voz", "parar"]
+
+
+def test_resultado_de_una_escucha_vieja_se_ignora():
+    c, hechos = _cara_de_voz()
+    c._escuchado(("que hora es", None), 0)  # el vigilante ya la cerró (sesión 1)
+    assert hechos == []
+    c._escuchado(("que hora es", None), 1)
+    assert hechos[-1] == ("enviar", "que hora es")
+
+
+def test_vigilante_cierra_la_escucha_colgada(monkeypatch):
+    c, hechos = _cara_de_voz()
+    c._estado_desde = 0.0
+    monkeypatch.setattr(cara.time, "perf_counter", lambda: cara.ARRANQUE_MICRO_MAX + 1)
+    monkeypatch.setitem(cara.voz.micro, "abierto", False)
+    c._vigilar_escucha()
+    assert cara.voz.detener.is_set() and c._sesion_voz == 2
+    assert ("listo", "listo") in hechos and "salir_voz" in hechos
+    assert any(h[0] == "casper" and "no respondió" in h[1] for h in hechos if isinstance(h, tuple))
+    cara.voz.detener.clear()
+
+
+def test_invocar_trae_la_cara_y_enfoca_la_entrada():
+    c = _cara_sin_ventana()
+    hechos = []
+    c.prefs = {"siempre_encima": False}
+    c.cerrar_compacto = lambda: hechos.append("compacto")
+    c.mostrar = lambda: hechos.append("mostrar")
+    c.mostrar_vista = lambda v: hechos.append(("vista", v))
+    c.root = SimpleNamespace(attributes=lambda *a: hechos.append(("encima", a[1])),
+                             after=lambda ms, f: f())
+    c.entrada = SimpleNamespace(focus_force=lambda: hechos.append("foco"))
+    c.invocar()
+    assert hechos == ["compacto", "mostrar", ("vista", "inicio"), ("encima", True),
+                      ("encima", False), "foco"]
