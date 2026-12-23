@@ -47,6 +47,7 @@ import skills
 import control
 import ejecucion
 import eventos
+import silbido
 
 try:
     # pyautogui necesita un entorno gráfico para importarse.
@@ -1140,6 +1141,20 @@ def cmd_configurar_terra(resto):
     return "Listo. " + control.describir_config()
 
 
+# --- Fase 11: despertar con el silbido. Solo David, por comando (o el interruptor). ---
+
+def cmd_escuchar_silbido():
+    silbido.encender(True)
+    return ("Listo: escucho tu silbido (solo en este equipo, nada se graba). MIC queda encendido "
+            "mientras escucho; me pauso al hablar, en una sesión de voz o en una llamada. "
+            "Para apagarlo: «deja de escuchar el silbido».")
+
+
+def cmd_no_escuchar_silbido():
+    silbido.encender(False)
+    return "Listo: ya no escucho el silbido. El micrófono queda cerrado."
+
+
 def cmd_proyectos():
     lista = juicio.proyectos()
     if not lista:
@@ -1320,6 +1335,12 @@ COMMANDS = {
     "salir": cmd_salir,
     # Fase 20: la auditoría del juicio, en lenguaje claro.
     "proyectos": cmd_proyectos,
+    "escucha el silbido": cmd_escuchar_silbido,
+    "escucha mi silbido": cmd_escuchar_silbido,
+    "escuchar el silbido": cmd_escuchar_silbido,
+    "deja de escuchar el silbido": cmd_no_escuchar_silbido,
+    "deja de escuchar mi silbido": cmd_no_escuchar_silbido,
+    "no escuches el silbido": cmd_no_escuchar_silbido,
     "mis proyectos": cmd_proyectos,
     "que has hecho hoy": cmd_que_has_hecho,
     "que hiciste hoy": cmd_que_has_hecho,
@@ -1399,6 +1420,7 @@ SOLO_DESPACHADOR = {
     cmd_agregar_perfil,  # Fase 25
     cmd_registrar_proyecto, cmd_quitar_proyecto, cmd_proyectos,  # Fase 26: permisos, solo David
     cmd_configurar_terra,  # Fase 24: límites de gasto de Terra, solo David
+    cmd_escuchar_silbido, cmd_no_escuchar_silbido,  # Fase 11: abre o cierra el micro, solo David
 }
 
 

@@ -227,7 +227,12 @@ detener = threading.Event()
 # Fase 11: la verdad de si el micrófono está abierto ahora mismo. La cara
 # enciende MIC con esto, no con su propio estado: así se ve también cuando
 # graba «escuchar» escrito en el chat o la prueba de micrófono.
-micro = {"abierto": False}
+micro = {"abierto": False, "n": 0}
+
+# Escuchas que terminan sin orden: tras un silbido, Casper vuelve a dormir sin decir nada.
+SIN_VOZ = "No te oí hablar. Pulsa el micrófono y habla cuando veas las ondas."
+NO_ENTENDI = "No te entendí, ¿puedes repetir?"
+_micro_lock = threading.Lock()
 
 
 @contextlib.contextmanager
@@ -241,11 +246,17 @@ def microfono():
 
     with sd.RawInputStream(samplerate=MUESTRAS_POR_SEGUNDO, channels=1, dtype="int16",
                            blocksize=int(MUESTRAS_POR_SEGUNDO * BLOQUE), callback=recibir):
-        micro["abierto"] = True
+        # Contador, no sí/no: el silbido cierra su micro un instante DESPUÉS de que
+        # abra la sesión de voz, y no puede apagar MIC (ni disparar el vigilante).
+        with _micro_lock:
+            micro["n"] += 1
+            micro["abierto"] = True
         try:
             yield lambda: bloques_q.get(timeout=3)
         finally:
-            micro["abierto"] = False
+            with _micro_lock:
+                micro["n"] -= 1
+                micro["abierto"] = micro["n"] > 0
 
 
 def _grabar(al_nivel):
@@ -294,7 +305,7 @@ def escuchar(al_nivel=None, al_transcribir=None):
         return None, (f"No te entendí: {_nombre_micro()} grabó silencio total. ¿Está "
                       f"silenciado o desconectado? Revisa {AJUSTES_MICRO}.")
     if not hubo_voz(niveles):
-        return None, "No te oí hablar. Pulsa el micrófono y habla cuando veas las ondas."
+        return None, SIN_VOZ
     # SpeechRecognition lee archivos WAV, no arreglos de audio:
     # guardamos uno temporal y lo borramos al final (finally).
     ruta = None
@@ -313,7 +324,7 @@ def escuchar(al_nivel=None, al_transcribir=None):
         texto = rec.recognize_google(datos, language="es-ES")
         return texto, None
     except sr.UnknownValueError:
-        return None, "No te entendí, ¿puedes repetir?"
+        return None, NO_ENTENDI
     except sr.RequestError:
         return None, "El servicio de voz no responde (¿hay internet?)."
     except Exception:

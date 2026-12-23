@@ -15,6 +15,8 @@ DEFECTO = {
     "vista_vivo": True,           # Fase 23: vista en vivo (con HUD) en la sección de chat
     "atajo": "Ctrl+Alt+C",        # Fase 11: atajo global que trae la cara al frente
     "autoarranque": False,        # Fase 11: arrancar con Windows (minimizado a la bandeja)
+    "silbido": False,             # Fase 11: despertar con el silbido (micro abierto: apagado por defecto)
+    "silbido_sensibilidad": 5,    # Fase 11: 1-10; 5 calibrado con la prueba real del 23 dic
 }
 
 

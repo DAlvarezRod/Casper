@@ -100,6 +100,7 @@ flowchart LR
 | `voz.py` | Speaking and listening |
 | `prueba_micro.py` | Microphone test: live level meter and guided whistle capture (numbers only) |
 | `siempre.py` | Always on: global hotkey and start-with-Windows |
+| `silbido.py` | Wake-up whistle: streaming detector, adaptive noise floor, pause rules |
 | `cara.py`, `avatar.py`, `diseno.py` | The desktop face (tkinter + tray), the four forms, the OBSIDIAN design system |
 
 **Design rules** — the parts I care most about:
@@ -138,7 +139,7 @@ flowchart LR
 | 8 | Proactivity: morning briefing | ✅ |
 | 9 | The face: desktop tray app | ✅ |
 | 10 | The repo as a product: README, CI, license | ✅ |
-| 11 | Always on — stage 1 (mic test, hotkey, tray, stuck-LISTENING fix) ✅; stage 2 (whistle detector) pending | ⏳ |
+| 11 | Always on: mic test, hotkey, tray, stuck-LISTENING fix, wake-up whistle calibrated on my real whistle | ✅ |
 | 12 | Agent loop: reasoning before acting | ✅ |
 | 13 | Accounts: Gmail, Calendar, Drive, Spotify, GitHub | ✅ |
 | 14 | Research with cited, dated sources | ✅ |
@@ -158,13 +159,24 @@ flowchart LR
 | 28 | Events: deterministic rules over time, mail/calendar, system and Casper events; toasts, quiet hours, anti-spam | ✅ |
 | OBSIDIAN | Redesign: the four forms, autonomous brain, new voice, design system | ✅ |
 
-### Phase 11, stage 1 — always on
+### Phase 11 — always on
 
-The laptop microphone is weak, so before building the whistle detector (stage 2) Casper measures. My whistle, recorded and analysed: a rising sweep ~1000→1640 Hz in ~0.4 s, a short pause, then a held note ~1320 Hz for ~0.45 s.
+**Stage 1 — measure first.** The laptop microphone is weak, so before building the whistle detector Casper measures. My whistle, recorded and analysed: a rising sweep ~1000→1640 Hz in ~0.4 s, a short pause, then a held note ~1320 Hz for ~0.45 s.
 
 - **Microphone test** (Settings › MICRÓFONO). *MEDIDOR* shows live RMS and the dominant peak in Hz (it switches itself off after 2 minutes). *CAPTURA GUIADA* measures 3 s of background noise, then three 4-second attempts: whistle at desk distance, whistle from across the room (10 s to walk there), normal voice at desk distance. Each attempt reports mean/peak RMS, dominant band, tonality, SNR, and whether the pattern (rise + held note, 900–1800 Hz) stands out from the noise measured before. The result is stored in `casper.db` (table `prueba_micro`) and shown as text; *COPIAR* puts it on the clipboard. Audio stays in memory while it is analysed — only numbers are saved, nothing is uploaded. Clicking MIC stops the test.
 - **Easy summoning.** A global hotkey (Ctrl+Alt+C by default, changeable in Settings) and a left click on the tray icon bring the face to the front with the input focused. Start-with-Windows is **off** by default; a switch in Settings turns it on (it starts minimised to the tray).
 - **Stuck LISTENING fixed.** The MIC indicator now follows the microphone itself (also during the test, or when «escuchar» is typed), LISTENING switches to THINKING as soon as the mic closes, Google transcription has a 10 s cap, «detente» said by voice ends the voice session, a watchdog ends a listen whose microphone never opened (5 s), and a failing queued callback can no longer freeze the face in its last state.
+
+**Stage 2 — the wake-up whistle.** Calibrated on the real capture of 23 Dec 2026 (Microphone Array): background RMS 17; whistle at the desk RMS 431, band 1166–1547 Hz, tonality 0.84, SNR 36 dB, held note 0.67 s; from across the room RMS 224, band 1202–1502 Hz, tonality 0.90, SNR 32 dB, note 0.9 s; normal voice tonality 0.36. The real rise did **not** meet stage 1's synthetic criterion, so the detector works with ranges and margins, never an exact pitch — I don't whistle the same way twice.
+
+- **What fires it.** A rise of ~200–500 Hz (150–650 accepted) ending at 1100–1700 Hz, then a held note of 0.4–1.2 s in that band (±75 Hz of drift and vibrato), the whole pattern 0.7–2.5 s, mean tonality ≥ 0.7, and energy clearly above the background. The background isn't measured once: it is the 20th percentile of the last 10 s, so a fan that starts later raises the bar.
+- **Sensitivity** (Settings › INVOCACIÓN, 1–10). 5 is the calibrated default: the whistle must beat the background by 16 dB (the far whistle sits ~22 dB above it). 10 asks for 6 dB, 1 for 24 dB. There is also an absolute floor (RMS 50).
+- **Switch and commands.** «Escuchar silbido» in Settings, **off** by default. «escucha el silbido» / «deja de escuchar el silbido» do the same; they are dispatcher-only commands, so only I can use them — the model and event rules can't reach them. Clicking MIC while only the whistle is listening switches it off.
+- **Privacy.** 100% local: a few seconds of audio live in memory while analysed; nothing is recorded or uploaded. MIC is lit the whole time it listens. It pauses on its own during a voice session or a turn, while Casper is speaking (so it never wakes itself up), during the mic test, and while another app holds the microphone (a Teams/Zoom/Discord call).
+- **When it fires.** The face comes to the front with the input focused and a voice session starts listening for the command (same honest 8 s wait as any voice session). If no command follows, Casper goes back to sleep without saying anything. After a trigger the detector stays deaf for 3 s.
+- **Evidence for recalibrating.** Every trigger goes to the audit log (`auditoria` table, tool `silbido`) with its numbers — band, rise, note, tonality, SNR, background — and a second row «sin orden» if no command followed, so false positives can be recalibrated with data.
+
+> ⚠️ **Turn off Windows' audio enhancements for the microphone** (Settings › System › Sound › your microphone › Audio enhancements: Off). With them on, the whistle is erased as noise (it measured RMS 1) and the detector never fires. Settings repeats this warning.
 
 ## Running it
 
@@ -172,7 +184,7 @@ Personal project — not intended for others to run (yet). It is built around my
 
 ## Tests
 
-687 tests, all simulated (the whistle, background noise and voice used by the mic test are synthetic): no camera, microphone, network, real API or system setting (brightness, windows, processes, mouse, keyboard, battery, USB, toasts) is touched, event rules run on a fake clock, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
+728 tests, all simulated (whistles, background noise and voice for the mic test and the whistle detector are synthetic, varied within the real ranges): no camera, microphone, network, real API or system setting (brightness, windows, processes, mouse, keyboard, battery, USB, toasts) is touched, event rules run on a fake clock, and the real memory database is never opened. They run on every push and pull request in GitHub Actions, on a Windows runner — Casper is a Windows app, and the runner exercises the same dependencies it uses (Core Audio, SAPI, DirectShow).
 
 ```powershell
 .venv\Scripts\python -m pytest
@@ -189,7 +201,8 @@ Personal project — not intended for others to run (yet). It is built around my
 - Brightness only works on laptop panels (external monitors don't expose it to Windows). Night light has no official API: it is read from an undocumented registry value and changed by clicking its button in Settings, so a Windows update can break it. Do Not Disturb is the "notifications off" setting; the shell may take a moment to reflect it. «Abrir app» only launches apps registered in Windows' App Paths (Chrome, Edge, Office…), never a bare system executable; Store apps like Spotify may not be found.
 - Destructive-action detection in Terra relies on the control's name under the click and on Terra's words; a button with no name, or an Enter that submits a form, can slip past it. «Detente» takes effect between steps: if Terra is mid-request, nothing else runs after it answers.
 - Events (Phase 28) are covered by simulated tests; on the real machine I checked one toast and the read side of battery, USB, processes and frozen windows. Rules are parsed by patterns, not by a model: a condition it doesn't recognise isn't saved (it says so if the action starts with «avísame»), and «cuando …, …» phrases that do match are taken as rules. The Google-expiry warning needs the connection date, which is only stored for accounts connected from Phase 28 on — reconnect once. «Quota near the limit» means a Terra session that used 80% of its cap or Gemini cutting a live session for quota; there is no general quota meter. Which mails, events and files were already seen lives in memory, so after a restart the first check only takes a snapshot (nothing that arrived while Casper was off fires). Rule tasks share the single pending «sí» with my own turn: if both propose something at once, the later one replaces the earlier.
-- Phase 11, stage 1: the pattern check is tuned and tested on *synthetic* audio only; the real numbers come from running the guided capture on the laptop, and stage 2 will be calibrated from them. "Distinguishable" uses fixed thresholds (tonality ≥ 0.5, 3× the noise RMS, rise ≥ 300 Hz, held note ≥ 0.25 s), so a soft whistle across the room may honestly come out "not distinguishable". Background noise is measured once per test; a noise that starts later (a fan kicking in) isn't accounted for. The hotkey uses Windows' `RegisterHotKey`: if another app already owns the combination, Settings says so in red and another one has to be chosen (on my laptop Ctrl+Alt+C was already taken). Bringing the window to the front relies on Windows allowing it; the hotkey and tray click normally qualify. The real cause of the 18 Dec stuck LISTENING wasn't reproduced: every path I found that could leave it on (untimed transcription, a crashed queued callback, a microphone that never opens, «escuchar» typed in the chat without the indicator) is now closed and covered by tests, but it still needs a hands-on check.
+- Phase 11, stage 1: the mic test's own pattern check keeps stage 1's fixed synthetic thresholds (the wake-up detector has its own, calibrated ranges). "Distinguishable" uses fixed thresholds (tonality ≥ 0.5, 3× the noise RMS, rise ≥ 300 Hz, held note ≥ 0.25 s), so a soft whistle across the room may honestly come out "not distinguishable". Background noise is measured once per test; a noise that starts later (a fan kicking in) isn't accounted for. The hotkey uses Windows' `RegisterHotKey`: if another app already owns the combination, Settings says so in red and another one has to be chosen (on my laptop Ctrl+Alt+C was already taken). Bringing the window to the front relies on Windows allowing it; the hotkey and tray click normally qualify. The real cause of the 18 Dec stuck LISTENING wasn't reproduced: every path I found that could leave it on (untimed transcription, a crashed queued callback, a microphone that never opens, «escuchar» typed in the chat without the indicator) is now closed and covered by tests, but it still needs a hands-on check.
+- Phase 11, whistle: calibrated on one real session (23 Dec 2026) and tested on synthetic audio; the false-positive rate in daily life is unknown until the audit log fills up. The detector needs Windows' audio enhancements **off**. A call is detected through Windows' microphone-privacy registry (an app holding the mic right now); any `python*.exe` is ignored there so Casper doesn't pause itself, which also means another Python script recording won't pause it. A video or music playing a matching whistle can still wake Casper (it only pauses for its own voice) — at worst it opens a listen that goes back to sleep and leaves an audit row. When the whistle stream and a voice session briefly overlap, both have the mic open for up to 0.1 s (shared mode allows it).
 - The sandbox is two layers (static analysis plus a Python audit hook), not an OS-level jail: it stops accidents and prompt-injected scripts, not a determined attacker using `ctypes`. Real isolation would need Windows Sandbox or a container.
 
 ## License
