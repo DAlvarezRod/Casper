@@ -1791,6 +1791,7 @@ def _tarea_de_regla(accion, dato, personal):
 
 
 eventos.al_ejecutar = _tarea_de_regla
+eventos.apps = APPS
 
 # Fase 27: el verificador del plan relee el archivo antes de dar una tarea por hecha.
 cognitivo.verificadores.update({
