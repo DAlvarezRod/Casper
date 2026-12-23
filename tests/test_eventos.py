@@ -259,10 +259,60 @@ def test_interruptor_general_y_detente(reloj, avisos, en_linea, monkeypatch, tmp
 
 def test_texto_normal_con_cuando_no_es_regla():
     assert eventos.comando("cuando fue la independencia, y por que") is None
-    assert "No entendí esa condición" in eventos.comando("cuando llueva, avisame")
+    assert "Eso no quedó como regla" in eventos.comando("cuando llueva, avisame")
     assert eventos.interpretar("cuando falten 15 minutos para un evento, avisame")["condicion"] == {"antes": 900}
     assert eventos.interpretar("cuando se conecte un usb, avisame")["condicion"] == {"cambios": ["conectado"]}
     assert eventos.interpretar("cuando se cierre spotify, avisame")["condicion"] == \
         {"app": "spotify", "como": "cerrada"}
     assert eventos.interpretar("cuando cambie o se cancele un evento, avisame")["condicion"] == \
         {"cambio": True, "cancelado": True}
+
+
+# --- Hallazgo en vivo: frases habladas que no encajaban (escritura fantasma) ---
+
+def test_frase_bloc_de_notas_crea_regla_y_dispara(reloj, avisos, monkeypatch):
+    sin_fabrica()
+    procesos = {"v": {"explorer.exe"}}
+    monkeypatch.setitem(eventos.fuentes, "procesos", lambda: procesos["v"])
+    monkeypatch.setitem(eventos.fuentes, "colgadas", lambda: set())
+    assert "Regla 1 creada" in main.process_message("cuando abra el bloc de notas me avisas, ¿vale?")
+    r = eventos.reglas()[0]
+    assert r["condicion"] == {"app": "bloc de notas", "como": "abierta", "proceso": "notepad"}
+    assert r["tipo"] == "avisar"
+    assert eventos.revisar() == 0  # primera vuelta: solo siembra
+    procesos["v"] = {"explorer.exe", "notepad.exe"}
+    assert eventos.revisar() == 1 and "Se abrió bloc de notas" in avisos[0]
+    # Cerrada por nombre, mismo proceso.
+    eventos.comando("cuando se cierre el bloc de notas, avisame")
+    reloj["ahora"] += 301
+    procesos["v"] = {"explorer.exe"}
+    assert eventos.revisar() == 1 and "Se cerró bloc de notas" in avisos[-1]
+
+
+def test_frase_brillo_crea_regla_y_dispara(reloj, avisos, monkeypatch):
+    sin_fabrica()
+    brillo = {"v": 70}
+    monkeypatch.setitem(eventos.fuentes, "brillo", lambda: brillo["v"])
+    assert "Regla 1 creada" in main.process_message("avísame cuando el brillo esté menos del 50%")
+    assert eventos.reglas()[0]["condicion"] == {"umbral": 50}
+    assert eventos.revisar() == 0
+    brillo["v"] = 40
+    assert eventos.revisar() == 1 and "Brillo al 40%" in avisos[0]
+    assert eventos.revisar() == 0  # sigue bajo: no repite
+    assert eventos.interpretar("cuando el brillo baje de 50%, avisame")["fuente"] == "brillo"
+
+
+def test_frase_tipo_regla_sin_patron_avisa_en_codigo(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    sin_fabrica()
+    monkeypatch.setattr(main.agente, "pensar", lambda *a, **k: pytest.fail("no debe llegar al modelo"))
+    for frase in ("avísame cuando llueva", "cada vez que llueva, guarda una nota",
+                  "cuando llueva me avisas, ¿vale?", "cuando el brillo suba de 80%, avisame"):
+        respuesta = main.process_message(frase)
+        assert respuesta.startswith("Eso no quedó como regla") and "«cuando <condición>, <acción>»" in respuesta
+    assert eventos.reglas() == []
+
+
+def test_cuando_puedas_no_es_regla():
+    assert eventos.comando("cuando puedas, resume esto") is None
+    assert eventos.comando("Cuando puedas, resume esto.") is None

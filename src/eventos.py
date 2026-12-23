@@ -27,6 +27,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from datetime import datetime, timedelta
 
 import control
@@ -39,7 +40,7 @@ REVISION_DEFECTO = 5           # min entre revisiones de correo y calendario
 SILENCIO_DEFECTO = "23:00-07:00"
 AVISO_TOKEN_DIAS = 6           # el refresh token de Google (app en pruebas) vence a los 7 días
 # Fuentes cuyo dato no es personal: sus tareas pueden ir a cualquier modelo.
-NO_PERSONALES = ("tiempo", "bateria", "usb")
+NO_PERSONALES = ("tiempo", "bateria", "brillo", "usb")
 
 FABRICA = (
     "cuando el token de google este por vencer, avisame para reconectarlo",
@@ -54,6 +55,8 @@ FABRICA = (
 al_avisar = None
 al_ejecutar = None
 es_frontal = lambda: False  # noqa: E731
+# main pone su tabla de apps («bloc de notas» -> notepad.exe) para vigilar el proceso correcto.
+apps = {}
 
 
 # --- Base de datos ---
@@ -204,6 +207,10 @@ def _condicion(c):
     m = re.search(r"bateria\D*(\d{1,3})", c)
     if m:
         return "bateria", {"umbral": int(m.group(1))}
+    # Solo «por debajo»: «suba de 80%» no encaja y recibe el aviso de regla no creada.
+    m = re.search(r"brillo.*?\b(?:baje|menos|debajo|bajo)\D*(\d{1,3})", c)
+    if m:
+        return "brillo", {"umbral": int(m.group(1))}
     if re.search(r"\busb\b", c):
         cambios = [x for x, p in (("conectado", r"(?<!des)conect"), ("desconectado", r"desconect"))
                    if re.search(p, c)]
@@ -235,13 +242,43 @@ def _condicion(c):
         if re.search(r"cancel", c):
             p["cancelado"] = True
         return ("calendario", p) if p else None
-    m = re.search(r"\b(?:se )?(congele|cuelgue|bloquee|cierre)n? (?:el |la |mi )?(.+)$", c)
+    m = re.search(r"\b(?:se )?(abra|abre|inicie|arranque|congele|cuelgue|bloquee|cierre)n? "
+                  r"(?:el |la |mi )?(.+)$", c)
     if m:
-        return "app", {"app": m.group(2).strip(), "como": "cerrada" if m.group(1) == "cierre" else "colgada"}
+        app, verbo = m.group(2).strip(), m.group(1)
+        como = "cerrada" if verbo == "cierre" else "colgada" if verbo in ("congele", "cuelgue", "bloquee") \
+            else "abierta"
+        p = {"app": app, "como": como}
+        proceso = apps.get(app, "").lower().removesuffix(".exe")
+        if proceso and proceso != app:
+            p["proceso"] = proceso
+        return "app", p
     return None
 
 
 _AVISAR = re.compile(r"^(?:avisame|avisa|dime|notificame|recuerdame)\b")
+# Suena a regla aunque la acción no sea avisar: entonces nunca va al modelo (escritura fantasma).
+_SUENA = re.compile(r"(?:cada vez que|(?:avisame|avisa|notificame|me avisas) cuando)\b")
+
+
+def _plano(t):
+    t = unicodedata.normalize("NFD", (t or "").lower())
+    return "".join(ch for ch in t if not unicodedata.combining(ch)).strip()
+
+
+def _como_regla(t):
+    # Variantes habladas -> «cuando <condición>, <acción>». t ya va en minúsculas y sin tildes.
+    t = re.sub(r"[¿?¡!]", "", t).strip(" .")
+    t = re.sub(r",?\s*\b(?:vale|ok|okay|porfa|por favor)$", "", t).strip(" ,.")
+    t = re.sub(r"^cada vez que\b", "cuando", t)
+    m = re.match(r"(?:avisame|avisa|notificame|me avisas) cuando (.+)$", t)
+    if m:
+        t = f"cuando {m.group(1)}, avisame"
+    t = re.sub(r"\bme (?:avisas|avisa|notificas)\b", "avisame", t)
+    m = re.fullmatch(r"cuando ([^,]+?)\s+(avisame.*)", t)
+    if m:
+        t = f"cuando {m.group(1)}, {m.group(2)}"
+    return t
 
 
 def _accion(a):
@@ -355,7 +392,7 @@ def _tokens_real():
 fuentes = {
     "reloj": time.time, "correo": _correo_real, "calendario": _calendario_real,
     "bateria": _bateria_real, "usb": _usb_real, "procesos": _procesos_real,
-    "colgadas": _colgadas_real, "carpeta": lambda ruta: set(os.listdir(ruta)),
+    "colgadas": _colgadas_real, "brillo": control._brillo_leer, "carpeta": lambda ruta: set(os.listdir(ruta)),
     "tokens": _tokens_real,
 }
 
@@ -436,12 +473,15 @@ def _muestras(rs, ahora):
             m["calendario"] = (datos, previo)
     if "bateria" in usadas:
         m["bateria"] = _local("bateria")
+    if "brillo" in usadas:
+        m["brillo"] = _local("brillo")
     if "usb" in usadas:
         actual = _local("usb")
         m["usb"] = _diferencia("usb", actual) if actual is not None else (set(), set())
     if "app" in usadas:
         procesos, colgadas = _local("procesos"), _local("colgadas")
-        m["cerradas"] = _diferencia("procesos", procesos)[1] if procesos is not None else set()
+        m["abiertas"], m["cerradas"] = (_diferencia("procesos", procesos) if procesos is not None
+                                        else (set(), set()))
         m["colgadas"] = _diferencia("colgadas", colgadas)[0] if colgadas is not None else set()
     for r in rs:
         if r["fuente"] == "archivo":
@@ -503,15 +543,24 @@ def _detectar(r, m, ahora):
             _vistos[r["id"]].discard("baja")  # se rearma al cargar
             return []
         return [("baja", f"Batería al {pct}%.")]
+    if f == "brillo":
+        pct = m.get("brillo")
+        if pct is None:
+            return []
+        if pct >= c["umbral"]:
+            _vistos[r["id"]].discard("bajo")  # se rearma al subir
+            return []
+        return [("bajo", f"Brillo al {pct}%.")]
     if f == "usb":
         nuevos, idos = m.get("usb", (set(), set()))
         return ([(f"+{u}:{ahora}", f"USB conectado ({u}).") for u in nuevos if "conectado" in c["cambios"]]
                 + [(f"-{u}:{ahora}", f"USB desconectado ({u}).") for u in idos if "desconectado" in c["cambios"]])
     if f == "app":
         app = c["app"]
-        if c["como"] == "cerrada":
-            hay = [p for p in m.get("cerradas", ()) if app in p]
-            return [(f"cerrada:{ahora}", f"Se cerró {app}.")] if hay else []
+        if c["como"] in ("cerrada", "abierta"):
+            cerrada = c["como"] == "cerrada"
+            hay = [p for p in m.get("cerradas" if cerrada else "abiertas", ()) if c.get("proceso", app) in p]
+            return [(f"{c['como']}:{ahora}", f"Se {'cerró' if cerrada else 'abrió'} {app}.")] if hay else []
         hay = [t for t in m.get("colgadas", ()) if app in t]
         return [(f"colgada:{ahora}", f"{app} no responde: «{_breve(hay[0], 60)}».")] if hay else []
     if f == "archivo":
@@ -666,10 +715,13 @@ def iniciar():
 
 AYUDA = ("Formato: «cuando <condición>, <acción>». Condiciones: todos los días a las 6 am · en 2 horas · "
          "cada 30 minutos · llegue un correo de/sobre/importante · falten 15 minutos para un evento · "
-         "cambie / se cancele un evento · la batería baje del 20% · se congele / se cierre <app> · "
+         "cambie / se cancele un evento · la batería baje del 20% · el brillo baje de 50% · "
+         "se abra / se congele / se cierre <app> · "
          "aparezca un archivo en <carpeta> · se conecte / desconecte un usb · termine un plan / una "
          "sesión de terra · la cuota · el token de google esté por vencer. Acción: «avísame…» o una "
          "tarea. Extras: «urgente», «máximo N veces», «como mucho cada N minutos».")
+SIN_REGLA = ("Eso no quedó como regla: no estoy vigilando nada. " + AYUDA
+             + " Ejemplo: «cuando abra el bloc de notas, avísame».")
 
 
 def _listar():
@@ -768,7 +820,7 @@ def _interruptor(activa):
 
 def comando(message):
     # Texto de respuesta si el mensaje de David es un comando de reglas; None si no.
-    t = (message or "").strip()
+    t = _plano(message)
     if t in ("mis reglas", "ver reglas", "reglas"):
         return _listar()
     if t in ("pausa los eventos", "pausar los eventos"):
@@ -796,9 +848,11 @@ def comando(message):
         _fijar("revision", max(1, int(m.group(1))))
         _estado["proxima"].clear()
         return f"Reviso correo y calendario cada {revision_min()} min."
+    suena = _SUENA.match(t)
+    t = _como_regla(t)
     if t.startswith("cuando ") and "," in t:
         creada = _crear(t)
-        if creada is None and _AVISAR.match(t.split(",", 1)[1].strip()):
-            return f"No entendí esa condición. {AYUDA}"
+        if creada is None and (suena or _AVISAR.match(t.split(",", 1)[1].strip())):
+            return SIN_REGLA
         return creada
-    return None
+    return SIN_REGLA if suena else None
