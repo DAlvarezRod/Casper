@@ -13,6 +13,8 @@ DEFECTO = {
     "animaciones_reducidas": False,
     "siempre_encima": False,
     "vista_vivo": True,           # Fase 23: vista en vivo (con HUD) en la sección de chat
+    "atajo": "Ctrl+Alt+C",        # Fase 11: atajo global que trae la cara al frente
+    "autoarranque": False,        # Fase 11: arrancar con Windows (minimizado a la bandeja)
 }
 
 

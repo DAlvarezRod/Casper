@@ -29,6 +29,9 @@ from datetime import date, datetime
 # Los módulos de Casper se importan entre sí por nombre corto
 # ("from voz import ..."), así que src/ tiene que estar en el path.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+if __name__ == "__main__":
+    # Fase 11: el arranque con Windows no fija la carpeta; las rutas de datos son relativas a la raíz.
+    os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import agente  # noqa: E402
 import avatar  # noqa: E402
@@ -40,6 +43,8 @@ import main as casper  # noqa: E402  (carga el .env al importarse)
 import memoria  # noqa: E402
 import ojos  # noqa: E402
 import preferencias  # noqa: E402
+import prueba_micro  # noqa: E402
+import siempre  # noqa: E402
 import vivo  # noqa: E402
 import voz  # noqa: E402
 
@@ -72,6 +77,14 @@ def ver_flotante(pantalla_en_vivo, ventana_al_frente, mini_abierto):
 def texto_indicador(nombre, en_vivo, transcurrido):
     # «CAM ● 03:12» durante una sesión en vivo: David siempre sabe que mira y desde cuándo.
     return f"{nombre} ● {transcurrido}" if en_vivo else nombre
+
+
+ARRANQUE_MICRO_MAX = 5.0  # s en LISTENING sin que el micro llegue a abrirse: algo se colgó
+
+
+def escucha_colgada(estado, micro_abierto, desde, ahora):
+    # Fase 11 (bug del 18 dic): LISTENING solo puede mostrarse con el micro abierto de verdad.
+    return estado == "escuchando" and not micro_abierto and ahora - desde > ARRANQUE_MICRO_MAX
 
 
 def recuerdo_de_sesion(episodio, hoy):
@@ -301,6 +314,8 @@ class Cara:
         self._vista = None
         self.conversando = False   # ¿ya empezó el chat? (el avatar sube y se reduce)
         self.modo_voz = False
+        self._sesion_voz = 0       # cada escucha tiene su número: lo que llega tarde no cuenta
+        self._medidor = False      # Fase 11: medidor de micrófono encendido
         self.compacto = None       # la ventana flotante, si está abierta
         self._privado = None       # CASPER_LLM previo mientras «solo local» está activo
         self._fotos = {}           # PhotoImage vivos por lienzo
@@ -359,6 +374,7 @@ class Cara:
         # en episodios (red: en otro hilo). Luego el saludo puede recordarlos.
         self._pintar_recuerdo()
         self.en_fondo(casper.consolidar_memoria, lambda r: self._pintar_recuerdo())
+        self._registrar_atajo()
 
     def _pintar_recuerdo(self):
         hoy = date.today()
@@ -421,7 +437,12 @@ class Cara:
     def _tick(self):
         inicio_tick = time.perf_counter()
         while not self.cola.empty():
-            self.cola.get_nowait()()
+            try:
+                self.cola.get_nowait()()
+            except Exception as e:
+                # Un fallo en un trabajo encolado no puede parar el bucle: la cara se
+                # quedaría congelada en su último estado (p. ej. LISTENING).
+                self._anotar(f"error interno: {e}")
         ahora = time.perf_counter()
         if self.ocupado and self._turno["desde"] is not None:
             # Un turno que se alarga sin herramientas también cambia de forma.
@@ -456,6 +477,7 @@ class Cara:
             self._evento("sin_red")
         elif not en_pausa and self.estado == "desconectado":
             self._evento("red")
+        self._vigilar_escucha()
         self._pintar_barra()
         self._pintar_vivo()
         self.root.after(1000, self._tick_lento)
@@ -661,7 +683,7 @@ class Cara:
                   avatar.ETIQUETAS[self.estado]]
         self.lbl_operativo.config(text="  ·  ".join(partes),
                                   fg=d.ROJO_VIVO if self.estado in ("alerta", "error") else d.PLATA)
-        en_uso = {"mic": self.estado == "escuchando",
+        en_uso = {"mic": voz.micro["abierto"],
                   "camara": ojos.en_uso["camara"], "pantalla": ojos.en_uso["pantalla"],
                   "nube": cerebro.en_nube["n"] > 0 or voz.hablando["motor"] == "neural"}
         bloqueado = {"mic": False, "camara": ojos.bloqueado["camara"],
@@ -1090,16 +1112,39 @@ class Cara:
         self.ocupado = True
         self._evento("escuchar")
         self._niveles.extend([0.0] * 40)
-        self.en_fondo(lambda: casper.escuchar(al_nivel=self._niveles.append), self._escuchado)
+        self._sesion_voz += 1
+        sesion = self._sesion_voz
 
-    def _escuchado(self, resultado):
+        def al_transcribir():
+            # El micro ya se cerró: LISTENING pasa a THINKING mientras Google transcribe.
+            self.cola.put(lambda: sesion == self._sesion_voz and self._evento("turno"))
+        self.en_fondo(lambda: casper.escuchar(al_nivel=self._niveles.append,
+                                              al_transcribir=al_transcribir),
+                      lambda r: self._escuchado(r, sesion))
+
+    def _escuchado(self, resultado, sesion=None):
+        if sesion is not None and sesion != self._sesion_voz:
+            return  # el vigilante ya cerró esta escucha; el hilo colgado llegó tarde
         texto, error = resultado if isinstance(resultado, tuple) else (None, resultado)
         self._listo()
         if error:
             self._salir_modo_voz()
             self._chat("casper", error)
+        elif juicio.es_parar(casper.normalize_text(texto)):
+            # «Detente» dicho en voz cierra la sesión de voz; no es un turno más.
+            self._salir_modo_voz()
+            self.parar_todo()
         else:
             self.enviar(texto, hablar=True)
+
+    def _vigilar_escucha(self):
+        if escucha_colgada(self.estado, voz.micro["abierto"], self._estado_desde,
+                           time.perf_counter()):
+            voz.detener.set()
+            self._sesion_voz += 1
+            self._anotar("escucha colgada: el micrófono no abrió")
+            self._escuchado((None, "El micrófono no respondió: dejé de escuchar. Pulsa MIC "
+                                   "para intentarlo otra vez."), self._sesion_voz)
 
     def _salir_modo_voz(self):
         if not self.modo_voz:
@@ -1218,12 +1263,17 @@ class Cara:
         self.cargar_memoria()
 
     def _crear_configuracion(self):
-        v = self.vistas["configuracion"] = tk.Frame(self.centro, bg=d.NEGRO)
-        tk.Label(v, text=d.titulo_espaciado("Configuración"), bg=d.NEGRO, fg=d.BLANCO,
+        vista = self.vistas["configuracion"] = tk.Frame(self.centro, bg=d.NEGRO)
+        tk.Label(vista, text=d.titulo_espaciado("Configuración"), bg=d.NEGRO, fg=d.BLANCO,
                  font=self.F("titulo", 14)).pack(anchor="w", padx=28, pady=(24, 16))
+        # Dos columnas (Fase 11): la prueba de micrófono no cabe debajo en 740 px.
+        v = tk.Frame(vista, bg=d.NEGRO)
+        v.pack(side="left", fill="y", anchor="n")
+        der = tk.Frame(vista, bg=d.NEGRO)
+        der.pack(side="left", fill="both", expand=True, anchor="n")
 
-        def titulo(texto):
-            tk.Label(v, text=texto, bg=d.NEGRO, fg=d.PLATA,
+        def titulo(texto, padre=v):
+            tk.Label(padre, text=texto, bg=d.NEGRO, fg=d.PLATA,
                      font=self.F("indicador", 12)).pack(anchor="w", padx=28, pady=(10, 4))
 
         titulo("VOZ")
@@ -1256,6 +1306,121 @@ class Cara:
                            activebackground=d.NEGRO, activeforeground=d.BLANCO,
                            font=self.F("texto", 10), highlightthickness=0, bd=0).pack(
                 anchor="w", padx=40)
+
+        def nota(padre, **kw):
+            lbl = tk.Label(padre, bg=d.NEGRO, fg=d.ACERO, font=self.F("texto", 9),
+                           wraplength=440, justify="left", **kw)
+            lbl.pack(anchor="w", padx=40, pady=(2, 4))
+            return lbl
+
+        # Fase 11: invocación fácil.
+        titulo("INVOCACIÓN")
+        fila = tk.Frame(v, bg=d.NEGRO)
+        fila.pack(anchor="w", padx=40)
+        self.var_atajo = tk.StringVar(value=self.prefs["atajo"])
+        tk.Entry(fila, textvariable=self.var_atajo, width=16, bg=d.GRAFITO, fg=d.BLANCO,
+                 insertbackground=d.BLANCO, relief="flat", font=self.F("tecnica", 10)).pack(
+            side="left", ipady=3)
+        Boton(fila, "GUARDAR ATAJO", self._guardar_atajo, self.F("indicador", 10),
+              fondo=d.NEGRO).pack(side="left", padx=8)
+        self.lbl_atajo = nota(v, text="Atajo global: trae a Casper al frente desde cualquier app.")
+        self.var_autoarranque = tk.BooleanVar(value=self.prefs["autoarranque"])
+        tk.Checkbutton(v, text="Arrancar con Windows (minimizado en la bandeja)",
+                       variable=self.var_autoarranque, command=self._guardar_autoarranque,
+                       bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO, activebackground=d.NEGRO,
+                       activeforeground=d.BLANCO, font=self.F("texto", 10),
+                       highlightthickness=0, bd=0).pack(anchor="w", padx=40)
+
+        # Fase 11: prueba de micrófono (antes del detector de silbido).
+        titulo("MICRÓFONO", der)
+        nota(der, text="Mide si tu silbido se distingue del ruido. Solo se guardan números en "
+                       "casper.db: nada de audio a disco ni a la red. MIC se enciende mientras "
+                       "el micrófono está abierto; pulsarlo para la prueba.")
+        fila = tk.Frame(der, bg=d.NEGRO)
+        fila.pack(anchor="w", padx=40, pady=4)
+        for texto, cmd in (("MEDIDOR", self.alternar_medidor),
+                           ("CAPTURA GUIADA", self.captura_guiada), ("COPIAR", self._copiar_prueba)):
+            Boton(fila, texto, cmd, self.F("indicador", 10), fondo=d.NEGRO).pack(side="left",
+                                                                                  padx=(0, 8))
+        self.lbl_medidor = tk.Label(der, text="RMS —  ·  PICO — Hz", bg=d.NEGRO, fg=d.BLANCO,
+                                    font=self.F("tecnica", 11))
+        self.lbl_medidor.pack(anchor="w", padx=40, pady=(6, 0))
+        self.lbl_guia = nota(der, text="")
+        self.txt_prueba = tk.Text(der, height=12, bg=d.CARBON, fg=d.BLANCO, relief="flat",
+                                  wrap="word", font=self.F("tecnica", 9), padx=10, pady=8,
+                                  highlightthickness=0)
+        self.txt_prueba.pack(fill="both", expand=True, padx=(40, 28), pady=(4, 24))
+        ultima = prueba_micro.ultima()
+        self._poner_prueba(prueba_micro.informe(ultima) if ultima else
+                           "Aún no hay ninguna prueba. Pulsa CAPTURA GUIADA.")
+
+    # -- Fase 11: atajo, arranque y prueba de micrófono --
+    def _registrar_atajo(self):
+        error = siempre.registrar_atajo(self.prefs["atajo"], lambda: self.cola.put(self.invocar))
+        self.lbl_atajo.config(text=error or f"Atajo global activo: {self.prefs['atajo']}.",
+                              fg=d.ROJO_VIVO if error else d.ACERO)
+        if error:
+            self._anotar(f"atajo: {error}")
+
+    def _guardar_atajo(self):
+        texto = self.var_atajo.get().strip()
+        if siempre.parsear_atajo(texto) is None:
+            self.lbl_atajo.config(text=f"«{texto}» no es un atajo válido (ejemplo: Ctrl+Alt+C).",
+                                  fg=d.ROJO_VIVO)
+            return
+        self.prefs = preferencias.guardar(atajo=texto)
+        self._registrar_atajo()
+
+    def _guardar_autoarranque(self):
+        error = siempre.poner_autoarranque(self.var_autoarranque.get())
+        if error:
+            self.var_autoarranque.set(not self.var_autoarranque.get())
+            self.lbl_atajo.config(text=error, fg=d.ROJO_VIVO)
+        self.prefs = preferencias.guardar(autoarranque=self.var_autoarranque.get())
+
+    def _poner_prueba(self, texto):
+        self.txt_prueba.delete("1.0", "end")
+        self.txt_prueba.insert("1.0", texto)
+
+    def _copiar_prueba(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.txt_prueba.get("1.0", "end").strip())
+        self.lbl_guia.config(text="Copiado: pégalo en el chat con Vannevar.")
+
+    def alternar_medidor(self):
+        if self._medidor:
+            voz.detener.set()  # el hilo del medidor cierra el micro y llama a fin
+            return
+        if self.ocupado:
+            return
+        self.ocupado = self._medidor = True
+
+        def medida(rms, hz):
+            self.cola.put(lambda: self.lbl_medidor.config(text=f"RMS {rms:.0f}  ·  PICO {hz} Hz"))
+
+        def fin(error):
+            self.ocupado = self._medidor = False
+            self.lbl_guia.config(text=error or "Medidor apagado (el micrófono está cerrado).")
+        self.lbl_guia.config(text="Medidor encendido: pulsa MEDIDOR otra vez para apagarlo.")
+        self.en_fondo(lambda: prueba_micro.medir(medida), fin)
+
+    def captura_guiada(self):
+        if self.ocupado:
+            return
+        self.ocupado = True
+
+        def guia(texto):
+            self.cola.put(lambda: self.lbl_guia.config(text=texto))
+
+        def fin(r):
+            self.ocupado = False
+            if isinstance(r, dict):
+                self._poner_prueba(prueba_micro.informe(r))
+                self.lbl_guia.config(text="Listo: guardado en casper.db. Pulsa COPIAR para "
+                                          "pegarlo en el chat con Vannevar.")
+            else:
+                self.lbl_guia.config(text=r)
+        self.en_fondo(lambda: prueba_micro.captura_guiada(guia), fin)
 
     def _guardar_voz(self):
         voz_ = dict(VOCES)[self.voz_elegida.get()]
@@ -1388,15 +1553,27 @@ class Cara:
         self.root.lift()
         self.root.focus_force()
 
+    def invocar(self):
+        # Fase 11: atajo global o clic en la bandeja: la cara al frente, lista para escribir.
+        self.cerrar_compacto()
+        self.mostrar()
+        self.mostrar_vista("inicio")
+        # Un instante encima de todo: Windows a veces deja la ventana detrás de la app activa.
+        self.root.attributes("-topmost", True)
+        self.root.after(300, lambda: self.root.attributes("-topmost", self.prefs["siempre_encima"]))
+        self.entrada.focus_force()
+
     def informe(self):
         self.cerrar_compacto()
         self.mostrar()
         self.mostrar_vista("tareas")
 
 
-def iniciar():
+def iniciar(bandeja=False):
     import pystray
     cara = Cara()
+    if bandeja:  # Fase 11: arranque con Windows, minimizado a la bandeja
+        cara.root.withdraw()
     # Los recordatorios guardados vuelven a programarse, igual que en la CLI.
     casper._reprogramar_recordatorios()
     eventos.iniciar()  # Fase 28: el vigilante de reglas
@@ -1409,8 +1586,9 @@ def iniciar():
         cara.cola.put(cara.root.quit)  # sale del mainloop; se destruye abajo
 
     icono = pystray.Icon("casper", crear_icono(), "Casper", pystray.Menu(
-        # default=True: el clic izquierdo sobre el icono abre/cierra la ventana.
-        pystray.MenuItem("Abrir", accion(cara.alternar_ventana), default=True),
+        # default=True: el clic izquierdo trae la cara al frente con la entrada enfocada.
+        pystray.MenuItem("Abrir", accion(cara.invocar), default=True),
+        pystray.MenuItem("Mostrar/ocultar", accion(cara.alternar_ventana)),
         pystray.MenuItem("Compacto", accion(cara.abrir_compacto)),
         pystray.MenuItem("Tareas de hoy", accion(cara.informe)),
         pystray.MenuItem("Salir", salir),
@@ -1418,9 +1596,11 @@ def iniciar():
     icono.run_detached()
     cara.root.mainloop()
     vivo.parar()  # Fase 23: al cerrar, la cámara nunca queda abierta
+    voz.detener.set()  # Fase 11: ni el micrófono (medidor o prueba en curso)
+    siempre.quitar_atajo()
     icono.stop()
     cara.root.destroy()
 
 
 if __name__ == "__main__":
-    iniciar()
+    iniciar(bandeja="--bandeja" in sys.argv)
