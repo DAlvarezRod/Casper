@@ -196,6 +196,8 @@ class Conector:
             "access_token": respuesta["access_token"],
             "refresh_token": respuesta.get("refresh_token"),
             "expira": time.time() + respuesta.get("expires_in", 3600),
+            # Fase 28: Google (app en modo pruebas) caduca el permiso a los 7 días.
+            "conectado": time.time(),
         })
         return f"{self.titulo} conectado."
 

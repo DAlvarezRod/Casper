@@ -935,6 +935,11 @@ def _cerrar(s, motivo, texto=""):
                f"${s['gastado'] + s['costo']:.4f} (tope ${s['tope']:.2f}).")
     juicio.auditar("sesion_terra", juicio.AUTOMATICA, "sesión", f"{s['objetivo'][:60]} → {resumen}",
                    round(s["costo"], 6))
+    import eventos  # Fase 28 (aquí dentro: eventos importa control)
+    eventos.emitir("terra", resumen)
+    if s["gastado"] + s["costo"] >= 0.8 * s["tope"]:
+        eventos.emitir("cuota", f"Terra usó el {100 * (s['gastado'] + s['costo']) / s['tope']:.0f}% "
+                                f"del tope de la sesión (${s['tope']:.2f}).")
     return f"{texto}\n\n{resumen}" if texto else resumen
 
 
