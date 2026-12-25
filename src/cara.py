@@ -14,15 +14,18 @@
 # dice: el rostro es una lámina 2D animada, no un modelo 3D.
 #
 # Ejecutar desde la raíz del repo: .venv\Scripts\python.exe -m src.cara
+import contextlib
 import math
 import os
 import queue
 import random
 import sys
+import tempfile
 import threading
 import time
 import tkinter as tk
 import tkinter.font as tkfont
+import traceback
 from collections import deque
 from datetime import date, datetime
 
@@ -48,6 +51,10 @@ import siempre  # noqa: E402
 import silbido  # noqa: E402
 import vivo  # noqa: E402
 import voz  # noqa: E402
+
+
+# Fallos de los bucles de la ventana, con su traceback: con pythonw no se ven en ningún otro sitio.
+FALLOS = os.path.join(tempfile.gettempdir(), "casper_fallos.log")
 
 
 # --- Lógica pura ---
@@ -298,6 +305,7 @@ class Cara:
     def __init__(self):
         self.prefs = preferencias.cargar()
         self.cola = queue.Queue()  # trabajo para el hilo de tkinter
+        self._fallos_vistos = set()
         self.ocupado = False
         self.t0 = time.perf_counter()
         self.mensajes = []  # [(quien, texto)] del chat, para redibujar
@@ -444,7 +452,31 @@ class Cara:
             self._forma_auto = "core"
 
     # -- bucles --
+    def _protegido(self, paso, si_falla=None):
+        # Un fallo al dibujar no puede cortar el bucle: sin él nadie vacía la cola y
+        # Casper sigue vivo pero sordo (ni atajo, ni bandeja, ni panel lo despiertan).
+        try:
+            return paso()
+        except Exception as e:
+            fallo = f"{paso.__name__}: {type(e).__name__}: {e}"
+            if fallo not in self._fallos_vistos:  # a 30 fps, cada fallo se anota una vez
+                self._fallos_vistos.add(fallo)
+                with contextlib.suppress(Exception):  # pythonw no tiene consola: va a un archivo
+                    with open(FALLOS, "a", encoding="utf-8") as f:
+                        f.write(f"{datetime.now():%Y-%m-%d %H:%M:%S}\n{traceback.format_exc()}\n")
+                    self._anotar(f"error interno: {fallo}")
+            return si_falla
+
     def _tick(self):
+        espera = self._protegido(self._paso_de_dibujo, 1000 // d.FPS_REDUCIDO)
+        self.root.after(espera, self._tick)
+
+    def _tick_lento(self):
+        self._protegido(self._cada_segundo)
+        self.root.after(1000, self._tick_lento)
+
+    def _paso_de_dibujo(self):
+        # Vacía la cola, dibuja y devuelve los ms hasta el siguiente cuadro.
         inicio_tick = time.perf_counter()
         while not self.cola.empty():
             try:
@@ -475,9 +507,9 @@ class Cara:
         # El intervalo descuenta lo que tardó este tick (~5 ms): si no, 30 fps
         # pedidos daban 26 reales.
         gastado = (time.perf_counter() - inicio_tick) * 1000
-        self.root.after(max(1, int(1000 / fps - gastado)), self._tick)
+        return max(1, int(1000 / fps - gastado))
 
-    def _tick_lento(self):
+    def _cada_segundo(self):
         # Una vez por segundo: reloj, red, indicadores de privacidad.
         ahora = datetime.now()
         self.lbl_saludo.config(text=saludo(ahora.hour, nombre_corto()))
@@ -492,7 +524,6 @@ class Cara:
             self.var_silbido.set(silbido.estado["activo"])  # cambiado por comando
         self._pintar_barra()
         self._pintar_vivo()
-        self.root.after(1000, self._tick_lento)
 
     def _pintar_vivo(self):
         # Fase 23, una vez por segundo: indicador del MINI y del flotante,
@@ -950,9 +981,11 @@ class Cara:
         lienzo.create_image(w / 2, cy, image=self._fotos[lienzo], tags="rostro")
         if ondas:
             # Ondas de audio reales (nivel del micrófono por bloque).
-            n, ancho = len(self._niveles), 4
+            # Sobre una copia: el hilo del micrófono añade niveles mientras se dibuja.
+            niveles = tuple(self._niveles)
+            n, ancho = len(niveles), 4
             x0, base_y = w / 2 - n * (ancho + 3) / 2, h - 14
-            for i, nivel_ in enumerate(self._niveles):
+            for i, nivel_ in enumerate(niveles):
                 alto_barra = 2 + min(1.0, nivel_ / 4000) * 26
                 x = x0 + i * (ancho + 3)
                 lienzo.create_rectangle(x, base_y - alto_barra, x + ancho, base_y,

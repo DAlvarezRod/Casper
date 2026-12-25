@@ -261,3 +261,71 @@ def test_invocar_trae_la_cara_y_enfoca_la_entrada():
     c.invocar()
     assert hechos == ["compacto", "mostrar", ("vista", "inicio"), ("encima", True),
                       ("encima", False), "foco"]
+
+
+import ast  # noqa: E402
+
+
+# --- Los bucles de la ventana sobreviven a un fallo al dibujar ---
+
+class CaraMuda(cara.Cara):
+    # Solo los bucles: sin ventana, con una raíz que apunta lo que se programa.
+    def __init__(self):
+        self.programado, self.notas, self._fallos_vistos = [], [], set()
+        self.root = self
+
+    def after(self, ms, funcion):
+        self.programado.append((ms, funcion))
+
+    def _anotar(self, texto):
+        self.notas.append(texto)
+
+    def _paso_de_dibujo(self):
+        raise RuntimeError("lienzo roto")
+
+    _cada_segundo = _paso_de_dibujo
+
+
+def test_un_fallo_al_dibujar_no_para_los_bucles(tmp_path, monkeypatch):
+    monkeypatch.setattr(cara, "FALLOS", str(tmp_path / "fallos.log"))
+    c = CaraMuda()
+    for _ in range(3):
+        c._tick()
+    c._tick_lento()
+    assert [f for _, f in c.programado] == [c._tick] * 3 + [c._tick_lento]
+    assert all(ms > 0 for ms, _ in c.programado)
+    # Se anota una vez, no treinta por segundo, y el archivo dice dónde fue.
+    assert len(c.notas) == 1 and "lienzo roto" in c.notas[0]
+    assert (tmp_path / "fallos.log").read_text(encoding="utf-8").count("Traceback") == 1
+
+
+def test_el_bucle_usa_la_espera_que_pide_el_cuadro():
+    c = CaraMuda()
+    c._paso_de_dibujo = lambda: 33
+    c._tick()
+    assert c.programado == [(33, c._tick)] and c.notas == []
+
+
+def test_ningun_metodo_de_la_cara_pisa_a_otro():
+    # Dos métodos con el mismo nombre en una clase: el segundo borra al primero sin avisar.
+    clase = next(n for n in ast.parse(inspect.getsource(cara)).body
+                 if isinstance(n, ast.ClassDef) and n.name == "Cara")
+    nombres = [m.name for m in clase.body if isinstance(m, ast.FunctionDef)]
+    assert sorted(nombres) == sorted(set(nombres))
+
+
+def test_las_ondas_aguantan_que_el_microfono_escriba_a_la_vez(monkeypatch):
+    from PIL import ImageTk
+    monkeypatch.setattr(ImageTk, "PhotoImage", lambda img: img)
+    c = CaraMuda()
+    c.prefs, c._avatares, c._fotos = {"animaciones_reducidas": True}, {100: None}, {}
+    c._niveles = cara.deque([0.0] * 40, maxlen=40)
+    c._cuadro = lambda alto, t: SimpleNamespace(width=100, height=100)
+    barras = []
+    lienzo = SimpleNamespace(
+        winfo_width=lambda: 400, winfo_height=lambda: 200, delete=lambda *a: None,
+        create_image=lambda *a, **k: None,
+        create_rectangle=lambda *a, **k: (barras.append(a), c._niveles.append(500.0)))
+    lienzo = type("Lienzo", (), {k: staticmethod(v) for k, v in vars(lienzo).items()})()
+    c._pintar_rostro(lienzo, 100, 0.0, True)
+    assert len(barras) == 40
