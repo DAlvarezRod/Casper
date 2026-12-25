@@ -89,6 +89,44 @@ def quitar_atajo():
         _atajo.update(hilo=None, user32=None)
 
 
+# --- Señales desde fuera (el panel de la tablet) ---
+# Dos eventos con nombre de Windows, visibles solo en esta sesión. No llevan
+# datos ni texto: solo pueden frenar lo que corre o cerrar Casper.
+SENALES = {"detener": r"Local\Casper.Detener", "salir": r"Local\Casper.Salir"}
+INFINITO = 0xFFFFFFFF
+
+
+def escuchar_senales(acciones, kernel32=None):
+    # acciones: {"detener": función, "salir": función}; las llama un hilo propio
+    # (la cara las encola). Devuelve None, o el motivo si Windows no dejó.
+    if kernel32 is None:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32")
+        except AttributeError:
+            return "Las señales del panel solo funcionan en Windows."
+        kernel32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel32.CreateEventW.restype = wintypes.HANDLE
+        kernel32.WaitForMultipleObjects.argtypes = [
+            wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE), wintypes.BOOL, wintypes.DWORD]
+        kernel32.WaitForMultipleObjects.restype = wintypes.DWORD
+    nombres = list(acciones)
+    # Reinicio automático y apagadas al nacer: cada señal cuenta una vez.
+    eventos = [kernel32.CreateEventW(None, False, False, SENALES[n]) for n in nombres]
+    if not all(eventos):
+        return "Windows no dejó crear las señales del panel."
+    lista = (wintypes.HANDLE * len(eventos))(*eventos)
+
+    def bucle():
+        while True:
+            i = kernel32.WaitForMultipleObjects(len(eventos), lista, False, INFINITO)
+            if i >= len(nombres):
+                return  # la espera falló: sin señales, pero Casper sigue
+            acciones[nombres[i]]()
+
+    threading.Thread(target=bucle, daemon=True, name="casper-senales").start()
+    return None
+
+
 # --- Arranque con Windows ---
 
 def comando_arranque(python=sys.executable):
