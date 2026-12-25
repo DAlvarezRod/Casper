@@ -1667,6 +1667,11 @@ def iniciar(bandeja=False):
         pystray.MenuItem("Salir", salir),
     ))
     icono.run_detached()
+    # El panel de la tablet: «detener» frena como «detente»; «salir», como el del menú.
+    siempre.escuchar_senales({
+        "detener": lambda: cara.cola.put(cara.parar_todo),
+        "salir": lambda: cara.cola.put(cara.root.quit),
+    })
     cara.root.mainloop()
     vivo.parar()  # Fase 23: al cerrar, la cámara nunca queda abierta
     voz.detener.set()  # Fase 11: ni el micrófono (medidor o prueba en curso)

@@ -100,3 +100,32 @@ def test_comando_arranque_prefiere_pythonw(tmp_path):
     assert f'"{python}"' in siempre.comando_arranque(str(python))
     (tmp_path / "pythonw.exe").write_text("")
     assert f'"{tmp_path / "pythonw.exe"}"' in siempre.comando_arranque(str(python))
+
+
+class FakeKernel32:
+    # Entrega las señales pedidas y luego falla la espera, para cerrar el bucle.
+    def __init__(self, senales=(), crea=True):
+        self.senales, self.crea, self.nombres = list(senales), crea, []
+
+    def CreateEventW(self, seguridad, manual, inicial, nombre):
+        assert not manual and not inicial
+        self.nombres.append(nombre)
+        return len(self.nombres) if self.crea else None
+
+    def WaitForMultipleObjects(self, n, lista, todos, espera):
+        return self.senales.pop(0) if self.senales else 0xFFFFFFFF
+
+
+def test_senales_del_panel_llaman_a_su_accion():
+    vistas, fin = [], threading.Event()
+    kernel32 = FakeKernel32(senales=[0, 0, 1])
+    acciones = {"detener": lambda: vistas.append("detener"),
+                "salir": lambda: (vistas.append("salir"), fin.set())}
+    assert siempre.escuchar_senales(acciones, kernel32=kernel32) is None
+    assert fin.wait(2) and vistas == ["detener", "detener", "salir"]
+    assert kernel32.nombres == [siempre.SENALES["detener"], siempre.SENALES["salir"]]
+
+
+def test_senales_del_panel_dicen_si_windows_no_dejo():
+    error = siempre.escuchar_senales({"salir": lambda: None}, kernel32=FakeKernel32(crea=False))
+    assert "no dejó" in error
