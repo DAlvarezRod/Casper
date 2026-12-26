@@ -329,3 +329,26 @@ def test_las_ondas_aguantan_que_el_microfono_escriba_a_la_vez(monkeypatch):
     lienzo = type("Lienzo", (), {k: staticmethod(v) for k, v in vars(lienzo).items()})()
     c._pintar_rostro(lienzo, 100, 0.0, True)
     assert len(barras) == 40
+
+
+class VarFalsa:
+    def __init__(self, valor):
+        self.valor = valor
+
+    def get(self):
+        return self.valor
+
+    def set(self, valor):
+        self.valor = valor
+
+
+def test_f11_quita_y_pone_la_pantalla_completa_y_se_recuerda():
+    assert cara.preferencias.DEFECTO["pantalla_completa"] is True
+    c, puesto = CaraMuda(), {}
+    c.root = SimpleNamespace(attributes=puesto.__setitem__)
+    c.var_reducir, c.var_encima, c.var_previa = VarFalsa(False), VarFalsa(False), VarFalsa(True)
+    c.var_completa = VarFalsa(True)
+    c.alternar_pantalla_completa()
+    assert puesto["-fullscreen"] is False and cara.preferencias.cargar()["pantalla_completa"] is False
+    c.alternar_pantalla_completa()
+    assert puesto["-fullscreen"] is True and cara.preferencias.cargar()["pantalla_completa"] is True

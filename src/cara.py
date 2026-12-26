@@ -345,6 +345,8 @@ class Cara:
         # Cerrar la ventana solo la esconde: Casper sigue en el tray.
         root.protocol("WM_DELETE_WINDOW", root.withdraw)
         root.attributes("-topmost", self.prefs["siempre_encima"])
+        root.attributes("-fullscreen", self.prefs["pantalla_completa"])
+        root.bind("<F11>", lambda e: self.alternar_pantalla_completa())
         root.bind("<Escape>", lambda e: self._salir_modo_voz())
 
         self._crear_barra_superior()
@@ -683,7 +685,9 @@ class Cara:
         self.marca_actividad = tk.Frame(barra, bg=d.CARBON, width=6, height=6)
         self.marca_actividad.pack(side="left", padx=8)
         # Controles de ventana (de derecha a izquierda).
-        for texto, cmd in (("MINI", self.abrir_compacto), ("FIJAR", self.alternar_encima),
+        # OCULTAR hace de X: a pantalla completa no hay barra de título de Windows.
+        for texto, cmd in (("OCULTAR", self.root.withdraw), ("MINI", self.abrir_compacto),
+                           ("FIJAR", self.alternar_encima),
                            ("CONTEXTO", self.alternar_panel)):
             Boton(barra, texto, cmd, self.F("indicador", 10), padx=8, pady=1).pack(
                 side="right", padx=(0, 8), pady=9)
@@ -1383,9 +1387,11 @@ class Cara:
         titulo("INTERFAZ")
         self.var_reducir = tk.BooleanVar(value=self.prefs["animaciones_reducidas"])
         self.var_encima = tk.BooleanVar(value=self.prefs["siempre_encima"])
+        self.var_completa = tk.BooleanVar(value=self.prefs["pantalla_completa"])
         self.var_previa = tk.BooleanVar(value=self.prefs["vista_vivo"])
         for texto, var in (("Reducir animaciones", self.var_reducir),
                            ("Siempre encima", self.var_encima),
+                           ("Pantalla completa (F11)", self.var_completa),
                            ("Vista en vivo en el chat (con landmarks; solo local)", self.var_previa)):
             tk.Checkbutton(v, text=texto, variable=var, command=self._guardar_interfaz,
                            bg=d.NEGRO, fg=d.BLANCO, selectcolor=d.GRAFITO,
@@ -1546,11 +1552,17 @@ class Cara:
     def _guardar_interfaz(self):
         self.prefs = preferencias.guardar(animaciones_reducidas=self.var_reducir.get(),
                                           siempre_encima=self.var_encima.get(),
+                                          pantalla_completa=self.var_completa.get(),
                                           vista_vivo=self.var_previa.get())
         self.root.attributes("-topmost", self.prefs["siempre_encima"])
+        self.root.attributes("-fullscreen", self.prefs["pantalla_completa"])
 
     def alternar_encima(self):
         self.var_encima.set(not self.var_encima.get())
+        self._guardar_interfaz()
+
+    def alternar_pantalla_completa(self):
+        self.var_completa.set(not self.var_completa.get())
         self._guardar_interfaz()
 
     # -- panel derecho: contexto real del turno --
